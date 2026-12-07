@@ -761,19 +761,19 @@ private fun CameraContent() {
                 }
                 if (settings.timerSec > 0 && optionsOpen) Text("Timer ${settings.timerSec}s", color = IosYellow, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
                 Box(Modifier.padding(top = 10.dp)) {
-                    AnimatedVisibility(isRecording || tlJob != null, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
+                    androidx.compose.animation.AnimatedVisibility(isRecording || tlJob != null, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
                         Box(Modifier.clip(RoundedCornerShape(50)).background(Color(0xFFFF3B30))) {
                             Text(if (isRecording) "●  ${fmt(recSeconds)}" else "●  $tlCount frames", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                         }
                     }
-                    AnimatedVisibility(savedMsg.isNotEmpty() && !isRecording && tlJob == null, enter = scaleIn() + fadeIn(), exit = fadeOut()) {
+                    androidx.compose.animation.AnimatedVisibility(savedMsg.isNotEmpty() && !isRecording && tlJob == null, enter = scaleIn() + fadeIn(), exit = fadeOut()) {
                         Row(Modifier.glass(RoundedCornerShape(50), strong = true).padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             AppIcon(Ic.CHECK, Color(0xFF30D158), 16.dp)
                             Text(savedMsg, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    AnimatedVisibility(busy, enter = scaleIn() + fadeIn(), exit = fadeOut()) {
+                    androidx.compose.animation.AnimatedVisibility(busy, enter = scaleIn() + fadeIn(), exit = fadeOut()) {
                         Text(busyText, color = fg(), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.glass(RoundedCornerShape(50), strong = true).padding(horizontal = 16.dp, vertical = 8.dp))
                     }
