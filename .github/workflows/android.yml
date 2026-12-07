@@ -38,16 +38,29 @@ jobs:
           fi
 
       - name: Unit tests
-        run: gradle :app:testReleaseUnitTest --stacktrace
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle :app:testReleaseUnitTest --stacktrace 2>&1 | tee build.log
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
 
       - name: Build release APK
-        run: gradle :app:assembleRelease --stacktrace
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle :app:assembleRelease --stacktrace 2>&1 | tee -a build.log
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+
+      - name: Report errors
+        if: failure()
+        shell: bash
+        run: |
+          MSG=$(grep -E "^e: |error:|What went wrong|Execution failed|Could not " -A1 build.log | head -n 60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=Build errors::$MSG"
 
       - name: Verify APK
         run: |
