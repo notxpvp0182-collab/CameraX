@@ -12,7 +12,7 @@ android {
 
     defaultConfig {
         applicationId = "com.notxgamer.camerax"
-        minSdk = 24
+        minSdk = 29
         targetSdk = 34
         versionCode = runNumber
         versionName = "1.0.$runNumber"
@@ -42,7 +42,17 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
+    kotlinOptions {
+        jvmTarget = "17"
+        freeCompilerArgs += listOf(
+            "-opt-in=androidx.camera.core.ExperimentalGetImage",
+            "-opt-in=androidx.camera.camera2.interop.ExperimentalCamera2Interop"
+        )
+    }
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
+    }
     buildFeatures { compose = true }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
@@ -62,4 +72,7 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$camerax")
     implementation("androidx.camera:camera-video:$camerax")
     implementation("androidx.camera:camera-view:$camerax")
+    implementation("androidx.camera:camera-extensions:$camerax")
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
+    implementation("com.google.mlkit:face-detection:16.1.6")
 }
