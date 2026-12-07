@@ -75,4 +75,6 @@ dependencies {
     implementation("androidx.camera:camera-extensions:$camerax")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("com.google.mlkit:face-detection:16.1.6")
+    implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
+    implementation("androidx.security:security-crypto:1.1.0-alpha06")
 }

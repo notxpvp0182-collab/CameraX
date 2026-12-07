@@ -27,7 +27,7 @@ suspend fun <T> ListenableFuture<T>.await(executor: Executor): T = suspendCancel
 
 fun stamp(): String = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis())
 
-suspend fun capturePhoto(ctx: Context, ic: ImageCapture, exec: Executor, path: String, prefix: String): Uri? =
+suspend fun capturePhoto(ctx: Context, ic: ImageCapture, exec: Executor, path: String, prefix: String, mirror: Boolean = false): Uri? =
     suspendCancellableCoroutine { c ->
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, "${prefix}_${stamp()}")
@@ -36,7 +36,7 @@ suspend fun capturePhoto(ctx: Context, ic: ImageCapture, exec: Executor, path: S
         }
         val opts = ImageCapture.OutputFileOptions.Builder(
             ctx.contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
-        ).build()
+        ).setMetadata(ImageCapture.Metadata().apply { isReversedHorizontal = mirror }).build()
         ic.takePicture(opts, exec, object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(r: ImageCapture.OutputFileResults) { c.resume(r.savedUri) }
             override fun onError(e: ImageCaptureException) { c.resume(null) }
@@ -89,3 +89,11 @@ fun readCaps(ctx: Context, lens: Int): Caps = try {
         )
     }
 } catch (e: Exception) { Caps() }
+
+suspend fun capturePhotoToFile(ic: ImageCapture, exec: Executor, file: java.io.File): Boolean =
+    suspendCancellableCoroutine { c ->
+        ic.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(), exec, object : ImageCapture.OnImageSavedCallback {
+            override fun onImageSaved(r: ImageCapture.OutputFileResults) { c.resume(true) }
+            override fun onError(e: ImageCaptureException) { c.resume(false) }
+        })
+    }

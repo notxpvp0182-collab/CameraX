@@ -6,6 +6,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.remember
+import com.notxgamer.camerax.AiKeys
+import com.notxgamer.camerax.AiProvider
+import com.notxgamer.camerax.OnlineFilterState
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -59,6 +71,7 @@ fun PanelFrame(title: String, content: @Composable () -> Unit) {
         Modifier.fillMaxWidth().padding(12.dp)
             .glass(RoundedCornerShape(28.dp), strong = true)
             .verticalScroll(rememberScrollState())
+            .imePadding()
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -93,13 +106,19 @@ fun SliderRow(label: String, value: Float, range: ClosedFloatingPointRange<Float
 fun Label(text: String) = Text(text, color = fg().copy(alpha = 0.7f), fontSize = 12.sp)
 
 @Composable
-fun SettingsPanel(s: AppSettings, caps: Caps, qualities: String, ext: Map<String, Boolean>) {
+fun SectionTitle(t: String) = Text(t.uppercase(), color = accent(), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+
+@Composable
+fun SettingsPanel(s: AppSettings, caps: Caps, qualities: String, ext: Map<String, Boolean>, onOpenAi: () -> Unit) {
     PanelFrame("Settings") {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlassPill("AI & API keys", s.aiEnabled) { onOpenAi() }
+            Label(if (s.aiEnabled) "AI auto-edit on" else "AI auto-edit off")
+        }
+        SectionTitle("Camera")
         Label("Performance mode")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PerfMode.values().forEach { m ->
-                GlassPill(m.name.lowercase().replaceFirstChar { it.uppercase() }, s.perf == m) { s.perf = m }
-            }
+            PerfMode.values().forEach { m -> GlassPill(m.name.lowercase().replaceFirstChar { it.uppercase() }, s.perf == m) { s.perf = m } }
         }
         Label("Self-timer")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -109,38 +128,123 @@ fun SettingsPanel(s: AppSettings, caps: Caps, qualities: String, ext: Map<String
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(2, 3, 5, 10).forEach { t -> GlassPill("${t}s", s.intervalSec == t) { s.intervalSec = t } }
         }
-        ToggleRow("Light theme", s.lightTheme) { s.lightTheme = it }
         ToggleRow("Grid", s.grid) { s.grid = it }
         ToggleRow("Horizon level", s.horizonLevel) { s.horizonLevel = it }
         ToggleRow("Horizon lock (straighten photos)", s.horizonLock) { s.horizonLock = it }
-        ToggleRow("Video 60 FPS" + if (caps.fps60) "" else " (not supported)", s.fps60, caps.fps60) { s.fps60 = it }
-        ToggleRow("Video 4K (if supported)", s.uhd) { s.uhd = it }
-        ToggleRow("Video stabilization" + if (caps.stabilization) "" else " (not supported)", s.stabilize, caps.stabilization) { s.stabilize = it }
-        Label("Device capabilities (detected)")
-        Label("Camera2 level: ${caps.hwLevel}")
-        Label("Video qualities: ${qualities.ifEmpty { "-" }}")
+        ToggleRow("Mirror front camera photos", s.mirrorFront) { s.mirrorFront = it }
+        ToggleRow("Shutter sound", s.shutterSound) { s.shutterSound = it }
+        ToggleRow("Haptic feedback", s.haptics) { s.haptics = it }
+        SectionTitle("Photo")
+        SliderRow("JPEG quality", s.jpegQuality.toFloat(), 70f..100f, "${s.jpegQuality}") { s.jpegQuality = it.toInt() }
+        SliderRow("Portrait background blur", s.portraitBlur, 0.1f..1f, "${(s.portraitBlur * 100).toInt()}%") { s.portraitBlur = it }
+        ToggleRow("Keep unedited original", s.keepOriginal) { s.keepOriginal = it }
+        SectionTitle("Video")
+        ToggleRow("Record audio", s.recordAudio) { s.recordAudio = it }
+        ToggleRow("60 FPS" + if (caps.fps60) "" else " (not supported)", s.fps60, caps.fps60) { s.fps60 = it }
+        ToggleRow("4K (if supported)", s.uhd) { s.uhd = it }
+        ToggleRow("Stabilization" + if (caps.stabilization) "" else " (not supported)", s.stabilize, caps.stabilization) { s.stabilize = it }
+        SectionTitle("Interface")
+        ToggleRow("Light theme", s.lightTheme) { s.lightTheme = it }
+        SectionTitle("Device (detected)")
+        Label("Camera2 level: ${caps.hwLevel}  |  Video: ${qualities.ifEmpty { "-" }}")
         Label("Manual ISO/shutter: ${if (caps.manualSensor) "yes" else "no"}  |  Manual focus: ${if (caps.minFocus > 0f) "yes" else "no"}")
-        Label("Extensions: " + ext.entries.joinToString { "${it.key} ${if (it.value) "yes" else "no"}" })
+        Label("Hardware extensions: " + ext.entries.joinToString { "${it.key} ${if (it.value) "yes" else "no"}" })
+        Label("Without hardware support, Portrait/HDR/Night use software processing on saved photos.")
     }
 }
 
 @Composable
-fun FiltersPanel(s: AppSettings, hasLut: Boolean, onImportLut: () -> Unit) {
-    PanelFrame("Filters & Color grading") {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(0.dp)) {
-            itemsIndexed(FilterLib.names) { i, n -> GlassPill(n, s.filter == i) { s.filter = i } }
+fun FiltersPanel(
+    s: AppSettings, hasLut: Boolean, online: OnlineFilterState, onImportLut: () -> Unit,
+    onRefresh: () -> Unit, onDownload: (String) -> Unit
+) {
+    var tab by remember { mutableIntStateOf(0) }
+    PanelFrame("Filters") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlassPill("Basic", tab == 0) { tab = 0 }
+            GlassPill("Online store", tab == 1) { tab = 1; if (online.filters.isEmpty()) onRefresh() }
         }
-        SliderRow("Brightness", s.brightness, -0.5f..0.5f, "%.2f".format(s.brightness)) { s.brightness = it }
-        SliderRow("Contrast", s.contrast, 0.5f..1.5f, "%.2f".format(s.contrast)) { s.contrast = it }
-        SliderRow("Saturation", s.saturation, 0f..2f, "%.2f".format(s.saturation)) { s.saturation = it }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlassPill("Import .cube LUT", false) { onImportLut() }
-            GlassPill("Reset", false) { s.filter = 0; s.brightness = 0f; s.contrast = 1f; s.saturation = 1f }
+        if (tab == 0) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(0.dp)) {
+                itemsIndexed(FilterLib.names) { i, n -> GlassPill(n, s.filter == i && s.onlineFilter.isEmpty()) { s.filter = i; s.onlineFilter = "" } }
+            }
+            SliderRow("Brightness", s.brightness, -0.5f..0.5f, "%.2f".format(s.brightness)) { s.brightness = it }
+            SliderRow("Contrast", s.contrast, 0.5f..1.5f, "%.2f".format(s.contrast)) { s.contrast = it }
+            SliderRow("Saturation", s.saturation, 0f..2f, "%.2f".format(s.saturation)) { s.saturation = it }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                GlassPill("Import .cube LUT", false) { onImportLut() }
+                GlassPill("Reset", false) { s.filter = 0; s.onlineFilter = ""; s.brightness = 0f; s.contrast = 1f; s.saturation = 1f }
+            }
+            ToggleRow("Use imported LUT" + if (hasLut) "" else " (none imported)", s.lutOn && hasLut, hasLut) { s.lutOn = it }
+        } else {
+            if (online.loading) Label("Loading filters…")
+            if (online.error.isNotEmpty()) Label(online.error)
+            online.filters.forEach { f ->
+                val have = f.id in online.downloaded
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column {
+                        Text(f.name, color = fg(), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Label(f.category)
+                    }
+                    when {
+                        online.busyId == f.id -> Label("Downloading…")
+                        !have -> GlassPill("Download", false) { onDownload(f.id) }
+                        s.onlineFilter == f.id -> GlassPill("In use", true) { s.onlineFilter = "" }
+                        else -> GlassPill("Use", false) { s.onlineFilter = f.id; s.filter = 0; s.lutOn = false }
+                    }
+                }
+            }
+            GlassPill("Refresh list", false) { onRefresh() }
         }
-        ToggleRow("Use imported LUT" + if (hasLut) "" else " (none imported)", s.lutOn && hasLut, hasLut) { s.lutOn = it }
-        Label("Filters & grading show live in the preview and are applied to photos. LUT is applied to photos only. Video is recorded without filters.")
+        Label("Filters show live in the preview (approximate) and are applied exactly to photos. Downloaded filters are saved on your phone. Video is recorded without filters.")
     }
 }
+
+@Composable
+fun AiPanel(
+    s: AppSettings, keys: AiKeys, onGetKey: (String) -> Unit, onPaste: (AiProvider) -> Unit, onConnect: (AiProvider) -> Unit
+) {
+    PanelFrame("AI auto-edit") {
+        ToggleRow("Send photos to AI for auto-edit", s.aiEnabled) { s.aiEnabled = it }
+        ToggleRow("Local auto-enhance (no internet)", s.aiLocal) { s.aiLocal = it }
+        Label("When AI is on, a small copy of each photo is sent to the selected provider to get edit values. Your API key stays encrypted on this phone.")
+        Label("Provider")
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { GlassPill("Auto", s.aiProvider == "AUTO") { s.aiProvider = "AUTO" } }
+            AiProvider.values().forEach { p -> item { GlassPill(p.label, s.aiProvider == p.name) { s.aiProvider = p.name } } }
+        }
+        AiProvider.values().forEach { p ->
+            val connected = keys.models[p]?.isNotEmpty() == true
+            Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(p.label, color = fg(), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (connected) AppIcon(Ic.CHECK, Color(0xFF30D158), 16.dp)
+                        Text(
+                            keys.status[p].orEmpty().ifEmpty { "Not connected" } + if (connected) " · ${keys.models[p]}" else "",
+                            color = if (connected) Color(0xFF30D158) else fg().copy(alpha = 0.6f), fontSize = 11.sp
+                        )
+                    }
+                }
+                Box(Modifier.fillMaxWidth().glass(RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    val v = keys.keys[p].orEmpty()
+                    if (v.isEmpty()) Text("Paste API key", color = fg().copy(alpha = 0.4f), fontSize = 13.sp)
+                    BasicTextField(
+                        value = v, onValueChange = { keys.setKey(p, it) }, singleLine = true,
+                        textStyle = TextStyle(color = fg(), fontSize = 13.sp), cursorBrush = SolidColor(accent()),
+                        visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassPill("Get key", false) { onGetKey(p.keyUrl) }
+                    GlassPill("Paste", false) { onPaste(p) }
+                    GlassPill(if (connected) "Reconnect" else "Connect", true) { onConnect(p) }
+                }
+            }
+        }
+    }
+}
+
 
 @Composable
 fun BeautyPanel(s: AppSettings) {

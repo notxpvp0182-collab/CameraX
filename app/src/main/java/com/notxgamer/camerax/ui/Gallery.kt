@@ -133,3 +133,17 @@ fun GalleryScreen(onClose: () -> Unit) {
         }
     }
 }
+
+suspend fun loadLatestThumb(ctx: android.content.Context): androidx.compose.ui.graphics.ImageBitmap? = withContext(Dispatchers.IO) {
+    runCatching {
+        val q = MediaStore.Files.getContentUri("external")
+        val proj = arrayOf(MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE)
+        val sel = "(${MediaStore.Files.FileColumns.MEDIA_TYPE}=? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE}=?) AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+        ctx.contentResolver.query(q, proj, sel, arrayOf("1", "3", "%CameraX%"), "${MediaStore.MediaColumns.DATE_ADDED} DESC, ${MediaStore.Files.FileColumns._ID} DESC")?.use { c ->
+            if (c.moveToFirst()) {
+                val base = if (c.getInt(1) == 3) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                ctx.contentResolver.loadThumbnail(ContentUris.withAppendedId(base, c.getLong(0)), Size(160, 160), null).asImageBitmap()
+            } else null
+        }
+    }.getOrNull()
+}
