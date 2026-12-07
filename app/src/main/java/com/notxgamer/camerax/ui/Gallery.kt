@@ -46,6 +46,7 @@ import kotlinx.coroutines.withContext
 
 private data class MediaEntry(val uri: Uri, val video: Boolean, val name: String)
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun GalleryScreen(onClose: () -> Unit) {
     val ctx = LocalContext.current

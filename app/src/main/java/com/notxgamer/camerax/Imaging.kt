@@ -155,7 +155,7 @@ private suspend fun detectFaces(bmp: Bitmap): List<DetFace> {
             .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
             .build()
     )
-    val faces = suspendCancellableCoroutine { c ->
+    val faces = suspendCancellableCoroutine<List<com.google.mlkit.vision.face.Face>> { c ->
         det.process(InputImage.fromBitmap(small, 0))
             .addOnSuccessListener { c.resume(it) }
             .addOnFailureListener { c.resume(emptyList()) }
