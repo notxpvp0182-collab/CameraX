@@ -59,7 +59,7 @@ class VideoGlProcessor(private val params: GlParams, private val onError: (Throw
     }
 
     fun createEffect(): CameraEffect =
-        CameraEffect(CameraEffect.VIDEO_CAPTURE, executor, this, Consumer<Throwable> { onError(it) })
+        object : CameraEffect(VIDEO_CAPTURE, executor, this@VideoGlProcessor, Consumer<Throwable> { onError(it) }) {}
 
     override fun onInputSurface(request: SurfaceRequest) {
         handler.post {
