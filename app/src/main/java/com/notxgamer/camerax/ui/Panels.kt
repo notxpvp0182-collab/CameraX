@@ -128,6 +128,8 @@ fun SettingsPanel(s: AppSettings, caps: Caps, qualities: String, ext: Map<String
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(2, 3, 5, 10).forEach { t -> GlassPill("${t}s", s.intervalSec == t) { s.intervalSec = t } }
         }
+        ToggleRow("Full-screen preview (off = 4:3 like iPhone)", s.fullPreview) { s.fullPreview = it }
+        ToggleRow("Auto-focus on subject after zoom", s.autoSubjectFocus) { s.autoSubjectFocus = it }
         ToggleRow("Grid", s.grid) { s.grid = it }
         ToggleRow("Horizon level", s.horizonLevel) { s.horizonLevel = it }
         ToggleRow("Horizon lock (straighten photos)", s.horizonLock) { s.horizonLock = it }
@@ -138,6 +140,7 @@ fun SettingsPanel(s: AppSettings, caps: Caps, qualities: String, ext: Map<String
         SliderRow("JPEG quality", s.jpegQuality.toFloat(), 70f..100f, "${s.jpegQuality}") { s.jpegQuality = it.toInt() }
         SliderRow("Portrait background blur", s.portraitBlur, 0.1f..1f, "${(s.portraitBlur * 100).toInt()}%") { s.portraitBlur = it }
         ToggleRow("Keep unedited original", s.keepOriginal) { s.keepOriginal = it }
+        SliderRow("AI / auto-enhance strength", s.aiStrength, 0.2f..1f, "${(s.aiStrength * 100).toInt()}%") { s.aiStrength = it }
         SectionTitle("Video")
         ToggleRow("Record audio", s.recordAudio) { s.recordAudio = it }
         ToggleRow("60 FPS" + if (caps.fps60) "" else " (not supported)", s.fps60, caps.fps60) { s.fps60 = it }
@@ -247,11 +250,20 @@ fun AiPanel(
 
 
 @Composable
-fun BeautyPanel(s: AppSettings) {
-    PanelFrame("AI Beauty") {
-        ToggleRow("Beauty + live face tracking", s.beauty) { s.beauty = it }
-        SliderRow("Intensity", s.beautyLevel, 0f..1f, "${(s.beautyLevel * 100).toInt()}%") { s.beautyLevel = it }
-        Label("Faces are tracked live (yellow frames, smoothed, multi-face). Skin smoothing, blemish softening, tone and eye brightening are applied to saved photos. Not applied to video.")
+fun BeautyCard(s: AppSettings, onClose: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp).glass(RoundedCornerShape(26.dp), strong = true).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Beauty", color = fg(), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = s.beauty, onCheckedChange = { s.beauty = it })
+                GlassIconButton(Ic.CLOSE, 34.dp) { onClose() }
+            }
+        }
+        SliderRow("Smoothing", s.beautyLevel, 0f..1f, "${(s.beautyLevel * 100).toInt()}%") { s.beautyLevel = it }
+        Label("Live on the preview, saved photos and video.")
     }
 }
 

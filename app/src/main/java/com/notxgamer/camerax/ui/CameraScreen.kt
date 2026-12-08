@@ -37,6 +37,7 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCase
+import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -88,6 +89,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix as CColorMatrix
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.draw.alpha
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.filter
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -162,14 +178,14 @@ import kotlin.math.sqrt
 
 private enum class Mode(val label: String, val ext: Int?) {
     TIMELAPSE("TIME-LAPSE", null), VIDEO("VIDEO", null), PHOTO("PHOTO", null),
-    PORTRAIT("PORTRAIT", ExtensionMode.BOKEH), NIGHT("NIGHT", ExtensionMode.NIGHT),
+    PORTRAIT("PORTRAIT", ExtensionMode.BOKEH), FILTERS("FILTERS", null), NIGHT("NIGHT", ExtensionMode.NIGHT),
     HDR("HDR", ExtensionMode.HDR), PRO("PRO", null)
 }
 
 private enum class Panel { NONE, SETTINGS, FILTERS, BEAUTY, PRO, AI, GALLERY }
 
 class FaceState {
-    var faces by mutableStateOf<List<RectF>>(emptyList())
+    var overlays by mutableStateOf<List<FaceOverlay>>(emptyList())
     var w by mutableIntStateOf(0)
     var h by mutableIntStateOf(0)
 }
@@ -206,33 +222,77 @@ private fun applyPreviewFilter(pv: PreviewView, m: ColorMatrix?) {
     else tv.setLayerType(View.LAYER_TYPE_HARDWARE, Paint().apply { colorFilter = ColorMatrixColorFilter(m) })
 }
 
-private fun resSel(w: Int, h: Int) = ResolutionSelector.Builder()
-    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-    .setResolutionStrategy(ResolutionStrategy(android.util.Size(w, h), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
-    .build()
+private fun resSel(longSide: Int, wide: Boolean) = ResolutionSelector.Builder()
+    .setAspectRatioStrategy(if (wide) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+    .setResolutionStrategy(
+        ResolutionStrategy(android.util.Size(longSide, if (wide) longSide * 9 / 16 else longSide * 3 / 4), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
+    ).build()
+
+private class FItem(val name: String, val apple: Int, val onlineId: String, val matrix: FloatArray)
 
 @Composable
-private fun FaceLayer(st: FaceState, front: Boolean) {
+private fun FaceLayer(st: FaceState, fill: Boolean) {
     Canvas(Modifier.fillMaxSize()) {
         val fw = st.w; val fh = st.h
         if (fw <= 0 || fh <= 0) return@Canvas
-        val sc = max(size.width / fw, size.height / fh)
+        val sc = if (fill) max(size.width / fw, size.height / fh) else minOf(size.width / fw, size.height / fh)
         val ox = (size.width - fw * sc) / 2f; val oy = (size.height - fh * sc) / 2f
-        st.faces.forEach { r ->
-            val l = if (front) 1f - r.right else r.left
-            val rr = if (front) 1f - r.left else r.right
-            drawRoundRect(
-                Color(0xFFFFD60A), Offset(ox + l * fw * sc, oy + r.top * fh * sc),
-                Size((rr - l) * fw * sc, (r.bottom - r.top) * fh * sc), CornerRadius(32f), style = Stroke(3f)
+        st.overlays.forEach { o ->
+            drawImage(
+                o.img,
+                dstOffset = IntOffset((ox + o.rect.left * fw * sc).roundToInt(), (oy + o.rect.top * fh * sc).roundToInt()),
+                dstSize = IntSize(((o.rect.right - o.rect.left) * fw * sc).roundToInt().coerceAtLeast(1), ((o.rect.bottom - o.rect.top) * fh * sc).roundToInt().coerceAtLeast(1))
             )
         }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FilterCarousel(items: List<FItem>, selected: Int, onSelect: (Int) -> Unit, onStore: () -> Unit) {
+    val state = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val half = (LocalConfiguration.current.screenWidthDp / 2 - 31).coerceAtLeast(0)
+    val fling = rememberSnapFlingBehavior(state)
+    LaunchedEffect(Unit) { state.scrollToItem(selected.coerceIn(0, (items.size - 1).coerceAtLeast(0))) }
+    fun centerIndex(): Int {
+        val info = state.layoutInfo
+        val c = (info.viewportStartOffset + info.viewportEndOffset) / 2f
+        return info.visibleItemsInfo.minByOrNull { abs(it.offset + it.size / 2f - c) }?.index ?: 0
+    }
+    LaunchedEffect(state, items.size) {
+        snapshotFlow { state.isScrollInProgress }.filter { !it }.collect {
+            val i = centerIndex()
+            if (i < items.size && i != selected) onSelect(i)
+        }
+    }
+    LazyRow(
+        state = state, flingBehavior = fling, horizontalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(horizontal = half.dp), verticalAlignment = Alignment.CenterVertically
+    ) {
+        itemsIndexed(items) { i, it ->
+            val sel = i == selected
+            val sz by animateDpAsState(if (sel) 62.dp else 48.dp, spring(0.65f), label = "fc")
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.bounceClick { scope.launch { state.animateScrollToItem(i) } }) {
+                Box(Modifier.size(62.dp), contentAlignment = Alignment.Center) {
+                    Canvas(Modifier.size(sz).border(if (sel) 3.dp else 1.dp, if (sel) Color.White else Color.White.copy(alpha = 0.5f), CircleShape).clip(CircleShape)) {
+                        drawCircle(
+                            brush = Brush.linearGradient(listOf(Color(0xFFFF9A44), Color(0xFFFC6076), Color(0xFF6A82FB), Color(0xFF30D5C8))),
+                            colorFilter = ColorFilter.colorMatrix(CColorMatrix(it.matrix))
+                        )
+                    }
+                }
+                Text(it.name, color = if (sel) IosYellow else Color.White.copy(alpha = 0.85f), fontSize = 10.sp, maxLines = 1)
+            }
+        }
+        item { Box(Modifier.size(48.dp).glass(CircleShape).bounceClick { onStore() }, contentAlignment = Alignment.Center) { AppIcon(Ic.DOWNLOAD, Color.White, 20.dp) } }
     }
 }
 
 @Composable
 private fun ZoomRow(zoom: () -> Float, minZ: () -> Float, maxZ: () -> Float, onZoom: (Float) -> Unit) {
     val z = zoom()
-    val presets = listOf(0.5f, 1f, 2f, 4f, 8f).filter { it >= minZ() - 0.01f && it <= maxZ() + 0.01f }
+    val presets = listOf(0.5f, 1f, 2f, 4f, 8f, 16f, 32f, 50f, 100f).filter { it >= minZ() - 0.01f && it <= maxZ() + 0.01f }
     val nearest = presets.minByOrNull { abs(it - z) }
     Row(
         Modifier.glass(RoundedCornerShape(50)).padding(horizontal = 5.dp, vertical = 5.dp),
@@ -272,10 +332,25 @@ private fun ModeRow(mode: Mode, enabled: Boolean, onSelect: (Mode) -> Unit) {
 }
 
 @Composable
-private fun Shutter(red: Boolean, recording: Boolean, busy: Boolean, onClick: () -> Unit) {
+private fun Shutter(red: Boolean, recording: Boolean, busy: Boolean, onTap: () -> Unit, onHold: (() -> Unit)?, onRelease: () -> Unit) {
+    val tap by rememberUpdatedState(onTap)
+    val hold by rememberUpdatedState(onHold)
+    val rel by rememberUpdatedState(onRelease)
+    var pressed by remember { mutableStateOf(false) }
+    val sc by animateFloatAsState(if (pressed) 0.88f else 1f, spring(0.45f), label = "sh")
     val inner by animateDpAsState(if (recording) 30.dp else 62.dp, spring(0.55f), label = "in")
     val corner by animateDpAsState(if (recording) 8.dp else 31.dp, spring(0.7f), label = "co")
-    Box(Modifier.size(80.dp).border(4.dp, Color.White, CircleShape).bounceClick(onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(
+        Modifier.size(80.dp).graphicsLayer { scaleX = sc; scaleY = sc }.border(4.dp, Color.White, CircleShape)
+            .pointerInput(onHold != null) {
+                detectTapGestures(
+                    onPress = { pressed = true; tryAwaitRelease(); pressed = false; rel() },
+                    onTap = { tap() },
+                    onLongPress = if (onHold != null) { _ -> hold?.invoke() } else null
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
         Box(Modifier.size(inner).graphicsLayer { alpha = if (busy) 0.5f else 1f }.background(if (red) Color(0xFFFF3B30) else Color.White, RoundedCornerShape(corner)))
     }
 }
@@ -286,6 +361,7 @@ private fun CameraContent() {
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val exec = remember { ContextCompat.getMainExecutor(ctx) }
     val analysisExec = remember { Executors.newSingleThreadExecutor() }
     val settings = remember { AppSettings(ctx) }
@@ -293,11 +369,15 @@ private fun CameraContent() {
     val onlineSt = remember { OnlineFilterState() }
     val pro = remember { ProState() }
     val faceState = remember { FaceState() }
+    val glParams = remember { GlParams() }
+    var glFailed by remember { mutableStateOf(false) }
+    val processor = remember { VideoGlProcessor(glParams) { mainHandler.post { glFailed = true } } }
+    val editMutex = remember { Mutex() }
     val sound = remember { MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK); load(MediaActionSound.START_VIDEO_RECORDING); load(MediaActionSound.STOP_VIDEO_RECORDING) } }
     val previewView = remember {
         PreviewView(ctx).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-            scaleType = PreviewView.ScaleType.FILL_CENTER
+            scaleType = PreviewView.ScaleType.FIT_CENTER
         }
     }
 
@@ -305,6 +385,7 @@ private fun CameraContent() {
     var panel by remember { mutableStateOf(Panel.NONE) }
     var shownPanel by remember { mutableStateOf(Panel.SETTINGS) }
     var optionsOpen by remember { mutableStateOf(false) }
+    var fxBar by remember { mutableStateOf(false) }
     var lens by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var flash by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_OFF) }
     var camera by remember { mutableStateOf<Camera?>(null) }
@@ -321,11 +402,13 @@ private fun CameraContent() {
     var zoom by remember { mutableFloatStateOf(1f) }
     var minZoom by remember { mutableFloatStateOf(1f) }
     var maxZoom by remember { mutableFloatStateOf(1f) }
+    var extraZoom by remember { mutableFloatStateOf(1f) }
     var countdown by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
-    var busyText by remember { mutableStateOf("") }
+    var pendingEdits by remember { mutableIntStateOf(0) }
     var roll by remember { mutableFloatStateOf(0f) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var focusLocked by remember { mutableStateOf(false) }
     var tlJob by remember { mutableStateOf<Job?>(null) }
     var tlCount by remember { mutableIntStateOf(0) }
     var lutVersion by remember { mutableIntStateOf(0) }
@@ -335,19 +418,45 @@ private fun CameraContent() {
     var backdrop by remember { mutableStateOf<ImageBitmap?>(null) }
     var flipRot by remember { mutableFloatStateOf(0f) }
     var activeLut by remember { mutableStateOf<CubeLut?>(null) }
+    var glLatch by remember { mutableStateOf(false) }
     val flashAnim = remember { Animatable(0f) }
     val flipAngle by animateFloatAsState(flipRot, spring(0.7f), label = "flip")
+    val extraAnim = animateFloatAsState(extraZoom, spring(0.8f), label = "xz")
 
-    val tracker = remember { FaceTracker { r, w, h -> faceState.faces = r; faceState.w = w; faceState.h = h } }
+    val tracker = remember {
+        FaceTracker({ settings.beautyLevel }, { lens == CameraSelector.LENS_FACING_FRONT }) { list, w, h ->
+            faceState.overlays = list; faceState.w = w; faceState.h = h; glParams.faceOn = list.isNotEmpty()
+        }
+    }
     val hasLut = remember(lutVersion) { CubeLut.file(ctx).exists() }
+    val videoMode = mode == Mode.VIDEO || mode == Mode.FILTERS
+    val filterActive = settings.filter != 0 || settings.onlineFilter.isNotEmpty() ||
+        !FilterLib.isIdentity(0, settings.brightness, settings.contrast, settings.saturation)
 
     fun toast(msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
     fun closePanel() { panel = Panel.NONE; settings.save() }
+
+    val fItems = remember(onlineSt.filters.size, onlineSt.downloaded.size) {
+        val l = ArrayList<FItem>()
+        FilterLib.names.forEachIndexed { i, n -> l.add(FItem(n, i, "", FilterLib.preset(i).array)) }
+        onlineSt.filters.filter { it.id in onlineSt.downloaded }.forEach { l.add(FItem(it.name, 0, it.id, it.matrix)) }
+        l
+    }
+    val selectedFilter = fItems.indexOfFirst {
+        if (settings.onlineFilter.isNotEmpty()) it.onlineId == settings.onlineFilter else it.onlineId.isEmpty() && it.apple == settings.filter
+    }.coerceAtLeast(0)
 
     LaunchedEffect(Unit) { FilterStore.loadCached(ctx, onlineSt) }
     LaunchedEffect(savedTick) { lastThumb = loadLatestThumb(ctx) }
     LaunchedEffect(flashTick) { if (flashTick > 0) { flashAnim.snapTo(0.75f); flashAnim.animateTo(0f, tween(260)) } }
     LaunchedEffect(savedMsg) { if (savedMsg.isNotEmpty()) { delay(2500); savedMsg = "" } }
+    LaunchedEffect(glFailed) { if (glFailed) toast("GPU video effects unavailable on this device. Recording without filters.") }
+    LaunchedEffect(settings.fullPreview) {
+        previewView.scaleType = if (settings.fullPreview) PreviewView.ScaleType.FILL_CENTER else PreviewView.ScaleType.FIT_CENTER
+    }
+    LaunchedEffect(mode, filterActive, settings.beauty, settings.horizonLock) {
+        if (!videoMode) glLatch = false else if (filterActive || settings.beauty || settings.horizonLock) glLatch = true
+    }
     LaunchedEffect(settings.onlineFilter, settings.lutOn, lutVersion, onlineSt.filters.size, onlineSt.downloaded.size) {
         activeLut = withContext(Dispatchers.IO) {
             if (settings.onlineFilter.isNotEmpty()) FilterStore.lut(ctx, onlineSt, settings.onlineFilter)
@@ -355,7 +464,7 @@ private fun CameraContent() {
         }
     }
     LaunchedEffect(panel) {
-        if (panel != Panel.NONE && panel != Panel.GALLERY) {
+        if (panel != Panel.NONE && panel != Panel.GALLERY && panel != Panel.BEAUTY) {
             val bmp = runCatching { previewView.bitmap }.getOrNull()
             if (bmp != null) backdrop = withContext(Dispatchers.Default) { runCatching { frost(bmp).asImageBitmap() }.getOrNull() }
         } else if (panel == Panel.NONE) { delay(350); backdrop = null }
@@ -370,6 +479,7 @@ private fun CameraContent() {
         }
     }
 
+    val tracker0 = tracker
     DisposableEffect(Unit) {
         val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val sensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
@@ -379,6 +489,7 @@ private fun CameraContent() {
                 if (sqrt(x * x + y * y) < 3f || abs(x) > abs(y)) return
                 val a = Math.toDegrees(atan2(x.toDouble(), y.toDouble())).toFloat()
                 roll += (a - roll) * 0.15f
+                glParams.roll = roll
             }
             override fun onAccuracyChanged(s: Sensor?, a: Int) {}
         }
@@ -389,14 +500,16 @@ private fun CameraContent() {
     DisposableEffect(Unit) {
         onDispose {
             recording?.stop(); recording = null
-            tracker.close(); analysisExec.shutdown(); sound.release(); settings.save()
+            tracker0.close(); analysisExec.shutdown(); sound.release(); processor.shutdown(); settings.save()
         }
     }
 
-    LaunchedEffect(lens, mode, settings.perf, settings.fps60, settings.uhd, settings.stabilize, settings.beauty) {
+    val needGl = videoMode && glLatch && !glFailed
+    LaunchedEffect(lens, mode, settings.perf, settings.fps60, settings.uhd, settings.stabilize, settings.beauty, needGl) {
         tlJob?.cancel(); tlJob = null
         recording?.stop(); recording = null; isRecording = false
-        faceState.faces = emptyList()
+        faceState.overlays = emptyList()
+        extraZoom = 1f
         try {
             val provider = ProcessCameraProvider.getInstance(ctx).await(exec)
             val extMgr = runCatching { ExtensionsManager.getInstanceAsync(ctx, provider).await(exec) }.getOrNull()
@@ -415,18 +528,20 @@ private fun CameraContent() {
             extOn = extActive
 
             val perf = settings.perf
-            val (pw, ph) = when (perf) { PerfMode.LOW -> 960 to 720; PerfMode.BALANCED -> 1280 to 960; PerfMode.HIGH -> 1920 to 1440 }
-            val preview = Preview.Builder().setResolutionSelector(resSel(pw, ph)).build()
+            val wide = videoMode
+            val prevLong = when (perf) { PerfMode.LOW -> 960; PerfMode.BALANCED -> 1280; PerfMode.HIGH -> 1920 }
+            val preview = Preview.Builder().setResolutionSelector(resSel(prevLong, wide)).build()
                 .also { it.setSurfaceProvider(previewView.surfaceProvider) }
             val analysis = if (settings.beauty && !extActive) {
                 ImageAnalysis.Builder()
-                    .setResolutionSelector(resSel(if (perf == PerfMode.LOW) 320 else 480, if (perf == PerfMode.LOW) 240 else 360))
+                    .setResolutionSelector(resSel(if (perf == PerfMode.LOW) 320 else 480, wide))
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
-                    .also { it.setAnalyzer(analysisExec, tracker) }
+                    .also { it.setAnalyzer(analysisExec, tracker0) }
             } else null
 
-            val main: UseCase
-            if (mode == Mode.VIDEO) {
+            val cases = ArrayList<UseCase>()
+            cases.add(preview)
+            if (videoMode) {
                 val order = buildList {
                     if (settings.uhd) add(Quality.UHD)
                     if (perf != PerfMode.LOW) add(Quality.FHD)
@@ -440,8 +555,7 @@ private fun CameraContent() {
                 } * (if (settings.fps60 && c.fps60) 3 else 2) / 2
                 val recorder = Recorder.Builder()
                     .setQualitySelector(QualitySelector.fromOrderedList(order, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
-                    .setTargetVideoEncodingBitRate(bitrate)
-                    .build()
+                    .setTargetVideoEncodingBitRate(bitrate).build()
                 val vb = VideoCapture.Builder(recorder)
                 val x = Camera2Interop.Extender(vb)
                 if (settings.stabilize && c.stabilization)
@@ -449,26 +563,31 @@ private fun CameraContent() {
                 if (settings.fps60 && c.fps60)
                     x.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(60, 60))
                 val vc = vb.build()
-                videoCapture = vc; imageCapture = null; main = vc
-            } else {
-                val (iw, ih) = when (perf) { PerfMode.LOW -> 1280 to 960; PerfMode.BALANCED -> 1920 to 1440; PerfMode.HIGH -> 4000 to 3000 }
+                videoCapture = vc; cases.add(vc)
+            } else videoCapture = null
+            if (mode != Mode.VIDEO) {
+                val imgLong = when (perf) { PerfMode.LOW -> 1280; PerfMode.BALANCED -> 1920; PerfMode.HIGH -> 4000 }
                 val ic = ImageCapture.Builder()
                     .setCaptureMode(if (perf == PerfMode.HIGH) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                    .setResolutionSelector(resSel(iw, ih))
-                    .setJpegQuality(settings.jpegQuality)
-                    .setFlashMode(flash).build()
-                imageCapture = ic; videoCapture = null; main = ic
-            }
-            provider.unbindAll()
-            val cam = try {
-                provider.bindToLifecycle(lifecycleOwner, selector, *listOfNotNull<UseCase>(preview, main, analysis).toTypedArray())
-            } catch (e: Exception) {
-                if (analysis != null) {
-                    toast("Live face tracking not supported in this mode")
-                    provider.unbindAll()
-                    provider.bindToLifecycle(lifecycleOwner, selector, preview, main)
-                } else throw e
-            }
+                    .setResolutionSelector(resSel(imgLong, wide))
+                    .setJpegQuality(settings.jpegQuality).setFlashMode(flash).build()
+                imageCapture = ic; cases.add(ic)
+            } else imageCapture = null
+
+            fun tryBind(list: List<UseCase>, gl: Boolean): Camera? = try {
+                provider.unbindAll()
+                val b = UseCaseGroup.Builder()
+                list.forEach { b.addUseCase(it) }
+                if (gl) b.addEffect(processor.createEffect())
+                provider.bindToLifecycle(lifecycleOwner, selector, b.build())
+            } catch (e: Exception) { null }
+
+            var usedAnalysis = analysis != null
+            var cam = if (analysis != null) tryBind(cases + analysis, needGl) else null
+            if (cam == null) { usedAnalysis = false; cam = tryBind(cases, needGl) }
+            if (cam == null && needGl) { glFailed = true; cam = tryBind(cases, false) }
+            if (cam == null) throw IllegalStateException("This camera mode is not supported on this device")
+            if (analysis != null && !usedAnalysis) toast("Live beauty preview unavailable in this mode")
             camera = cam
             val zs = cam.cameraInfo.zoomState
             zs.removeObservers(lifecycleOwner)
@@ -512,8 +631,8 @@ private fun CameraContent() {
         camera?.cameraControl?.enableTorch(mode == Mode.VIDEO && flash == ImageCapture.FLASH_MODE_ON)
     }
 
+    // Live filter: GPU layer on the preview + the same matrix to the video GPU pipeline.
     LaunchedEffect(camera, settings.filter, settings.onlineFilter, settings.brightness, settings.contrast, settings.saturation, onlineSt.filters.size) {
-        delay(350)
         val of = onlineSt.filters.firstOrNull { it.id == settings.onlineFilter }
         val m: ColorMatrix? = when {
             of != null -> ColorMatrix(of.matrix).also {
@@ -521,21 +640,37 @@ private fun CameraContent() {
                 it.postConcat(ColorMatrix().apply { setSaturation(settings.saturation) })
                 it.postConcat(FilterLib.brightness(settings.brightness))
             }
-            FilterLib.isIdentity(settings.filter, settings.brightness, settings.contrast, settings.saturation) -> null
+            !filterActive -> null
             else -> FilterLib.combined(settings.filter, settings.brightness, settings.contrast, settings.saturation)
         }
+        glParams.matrix = (m ?: ColorMatrix()).array.copyOf()
+        delay(300)
         applyPreviewFilter(previewView, m)
+    }
+    LaunchedEffect(settings.beauty, settings.beautyLevel, settings.horizonLock) {
+        glParams.beauty = if (settings.beauty) settings.beautyLevel else 0f
+        glParams.lockHorizon = settings.horizonLock
     }
 
     LaunchedEffect(focusPoint) { if (focusPoint != null) { delay(900); focusPoint = null } }
 
-    fun postParams(rollNow: Float, m: Mode, ext: Boolean, hdrTone: Boolean, ai: AiAdjust?) = PostParams(
+    // Re-focus on the centre subject after zooming settles (DSLR-like subject focus).
+    LaunchedEffect((zoom * extraZoom * 4f).toInt()) {
+        delay(700)
+        if (settings.autoSubjectFocus && !focusLocked && countdown == 0 && previewView.width > 0) {
+            val p = previewView.meteringPointFactory.createPoint(previewView.width / 2f, previewView.height / 2f)
+            camera?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(p).build())
+        }
+    }
+
+    fun postParams(rollNow: Float, m: Mode, ext: Boolean, hdrTone: Boolean, ai: AiAdjust?, crop: Float) = PostParams(
         filter = settings.filter, brightness = settings.brightness, contrast = settings.contrast, saturation = settings.saturation,
         lut = activeLut, beauty = settings.beauty, beautyLevel = settings.beautyLevel,
         rollDeg = if (settings.horizonLock && abs(rollNow) > 0.4f && abs(rollNow) < 40f) rollNow else null,
         night = m == Mode.NIGHT && !ext, maxSide = settings.maxProcessSide,
         portraitBlur = if (m == Mode.PORTRAIT && !ext) settings.portraitBlur else null,
-        autoEnhance = settings.aiLocal, ai = ai, jpegQuality = settings.jpegQuality, hdrTone = hdrTone
+        autoEnhance = settings.aiLocal, ai = ai, jpegQuality = settings.jpegQuality, hdrTone = hdrTone,
+        cropZoom = crop, aiStrength = settings.aiStrength
     )
 
     suspend fun captureHdr(ic: ImageCapture): Pair<Uri?, Boolean> {
@@ -563,12 +698,42 @@ private fun CameraContent() {
         return uri to true
     }
 
+    // Enhancement runs in the background so the next shot is never blocked.
+    fun enhanceInBackground(uri: Uri, rollNow: Float, m: Mode, ext: Boolean, hdrTone: Boolean, crop: Float) {
+        scope.launch {
+            pendingEdits++
+            try {
+                editMutex.withLock {
+                    var ai: AiAdjust? = null
+                    if (settings.aiEnabled) {
+                        val order = if (settings.aiProvider == "AUTO") aiKeys.connected()
+                        else listOfNotNull(runCatching { AiProvider.valueOf(settings.aiProvider) }.getOrNull()).filter { aiKeys.models[it]?.isNotEmpty() == true }
+                        if (order.isEmpty()) toast("Connect an AI provider in AI settings") else {
+                            val jpg = withContext(Dispatchers.Default) { jpegForAi(ctx, uri) }
+                            if (jpg != null) for (pv in order) {
+                                ai = AiClient.analyze(pv, aiKeys.keys[pv].orEmpty(), aiKeys.models[pv].orEmpty(), jpg)
+                                if (ai != null) break
+                            }
+                            if (ai == null) toast("AI unavailable, used on-device enhance")
+                        }
+                    }
+                    val p = postParams(rollNow, m, ext, hdrTone, ai, crop)
+                    if (p.needed) {
+                        if (settings.keepOriginal) withContext(Dispatchers.IO) { copyToOriginals(ctx, uri, "ORIG_${stamp()}") }
+                        if (!postProcess(ctx, uri, p)) toast("Some effects failed")
+                    }
+                }
+            } finally { pendingEdits--; savedTick++ }
+        }
+    }
+
     fun shoot() {
         val ic = imageCapture ?: return
         if (busy) return
         val rollNow = roll; val m = mode; val ext = extOn; val front = lens == CameraSelector.LENS_FACING_FRONT
+        val crop = extraZoom
         scope.launch {
-            busy = true; busyText = "Capturing…"
+            busy = true
             if (settings.shutterSound) sound.play(MediaActionSound.SHUTTER_CLICK)
             if (settings.haptics) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             flashTick++
@@ -576,30 +741,10 @@ private fun CameraContent() {
             val uri: Uri? = if (m == Mode.HDR && !ext) {
                 val (u, bracketed) = captureHdr(ic); hdrTone = !bracketed; u
             } else capturePhoto(ctx, ic, exec, "Pictures/CameraX", "IMG", front && settings.mirrorFront)
-            if (uri == null) { toast("Photo failed"); busy = false; return@launch }
-            savedTick++
-            var ai: AiAdjust? = null
-            if (settings.aiEnabled) {
-                val order = if (settings.aiProvider == "AUTO") aiKeys.connected()
-                else listOfNotNull(runCatching { AiProvider.valueOf(settings.aiProvider) }.getOrNull()).filter { aiKeys.models[it]?.isNotEmpty() == true }
-                if (order.isEmpty()) toast("Connect an AI provider in AI settings") else {
-                    busyText = "AI is editing…"
-                    val jpg = withContext(Dispatchers.Default) { jpegForAi(ctx, uri) }
-                    if (jpg != null) for (pv in order) {
-                        ai = AiClient.analyze(pv, aiKeys.keys[pv].orEmpty(), aiKeys.models[pv].orEmpty(), jpg)
-                        if (ai != null) break
-                    }
-                    if (ai == null) toast("AI unavailable, used local enhance")
-                }
-            }
-            val p = postParams(rollNow, m, ext, hdrTone, ai)
-            if (p.needed) {
-                if (settings.keepOriginal) withContext(Dispatchers.IO) { copyToOriginals(ctx, uri, "ORIG_${stamp()}") }
-                busyText = "Enhancing…"
-                toast(if (postProcess(ctx, uri, p)) "Saved" else "Saved (some effects failed)")
-            } else toast("Saved")
-            savedTick++
             busy = false
+            if (uri == null) { toast("Photo failed"); return@launch }
+            savedTick++
+            enhanceInBackground(uri, rollNow, m, ext, hdrTone, crop)
         }
     }
 
@@ -612,8 +757,7 @@ private fun CameraContent() {
             put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
             put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/CameraX")
         }
-        val opts = MediaStoreOutputOptions.Builder(ctx.contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
-            .setContentValues(values).build()
+        val opts = MediaStoreOutputOptions.Builder(ctx.contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI).setContentValues(values).build()
         var pending = vc.output.prepareRecording(ctx, opts)
         if (settings.recordAudio && granted(ctx, Manifest.permission.RECORD_AUDIO)) pending = pending.withAudioEnabled()
         if (settings.shutterSound) sound.play(MediaActionSound.START_VIDEO_RECORDING)
@@ -649,7 +793,7 @@ private fun CameraContent() {
         scope.launch { for (i in t downTo 1) { countdown = i; delay(1000) }; countdown = 0; block() }
     }
 
-    fun onShutter() {
+    fun onShutterTap() {
         when (mode) {
             Mode.VIDEO -> if (isRecording) toggleRecording() else withTimer { toggleRecording() }
             Mode.TIMELAPSE -> toggleTimelapse()
@@ -668,41 +812,62 @@ private fun CameraContent() {
         imageCapture?.flashMode = flash
     }
 
-    fun zoomTo(target: Float) {
+    // Total zoom = hardware zoom x software extra zoom (photos only), up to 100x.
+    fun setTotal(t: Float, animate: Boolean) {
         val cam = camera ?: return
-        val start = zoom
-        scope.launch { for (i in 1..12) { cam.cameraControl.setZoomRatio(start + (target - start) * i / 12f); delay(16) } }
+        val cap = if (videoMode) maxZoom else 100f
+        val tt = t.coerceIn(minZoom, max(cap, minZoom))
+        if (tt <= maxZoom + 0.001f) {
+            extraZoom = 1f
+            if (animate) { val start = zoom; scope.launch { for (i in 1..12) { cam.cameraControl.setZoomRatio(start + (tt - start) * i / 12f); delay(16) } } }
+            else cam.cameraControl.setZoomRatio(tt)
+        } else {
+            extraZoom = tt / maxZoom
+            cam.cameraControl.setZoomRatio(maxZoom)
+        }
     }
 
     BackHandler(enabled = panel != Panel.NONE) { closePanel() }
-    if (panel != Panel.NONE) shownPanel = panel
+    if (panel != Panel.NONE && panel != Panel.BEAUTY) shownPanel = panel
     val density = LocalDensity.current
     val locked = isRecording || tlJob != null || busy
-    val panelOpen = panel != Panel.NONE && panel != Panel.GALLERY
+    val panelOpen = panel != Panel.NONE && panel != Panel.GALLERY && panel != Panel.BEAUTY
 
     CompositionLocalProvider(LocalLight provides settings.lightTheme) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().graphicsLayer { scaleX = extraAnim.value; scaleY = extraAnim.value }) {
+                AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+                if (settings.beauty) FaceLayer(faceState, settings.fullPreview)
+            }
 
             Box(
                 Modifier.fillMaxSize()
                     .pointerInput(Unit) {
-                        detectTransformGestures { _, _, z, _ ->
-                            camera?.cameraControl?.setZoomRatio((zoom * z).coerceIn(minZoom, maxZoom))
-                        }
+                        detectTransformGestures { _, _, z, _ -> setTotal(zoom * extraZoom * z, false) }
                     }
                     .pointerInput(Unit) {
-                        detectTapGestures { off ->
-                            if (panel != Panel.NONE) { closePanel(); return@detectTapGestures }
-                            optionsOpen = false
-                            focusPoint = off
-                            val p = previewView.meteringPointFactory.createPoint(off.x, off.y)
-                            camera?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(p).build())
-                        }
+                        detectTapGestures(
+                            onTap = { off ->
+                                if (panel != Panel.NONE) { closePanel(); return@detectTapGestures }
+                                optionsOpen = false
+                                if (focusLocked) { camera?.cameraControl?.cancelFocusAndMetering(); focusLocked = false }
+                                focusPoint = off
+                                val ez = extraZoom
+                                val cx = previewView.width / 2f; val cy = previewView.height / 2f
+                                val p = previewView.meteringPointFactory.createPoint(cx + (off.x - cx) / ez, cy + (off.y - cy) / ez)
+                                camera?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(p).build())
+                            },
+                            onLongPress = { off ->
+                                focusPoint = off; focusLocked = true
+                                if (settings.haptics) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val ez = extraZoom
+                                val cx = previewView.width / 2f; val cy = previewView.height / 2f
+                                val p = previewView.meteringPointFactory.createPoint(cx + (off.x - cx) / ez, cy + (off.y - cy) / ez)
+                                camera?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(p).disableAutoCancel().build())
+                            }
+                        )
                     }
             )
-
-            if (settings.beauty) FaceLayer(faceState, lens == CameraSelector.LENS_FACING_FRONT)
 
             if (settings.grid) Canvas(Modifier.fillMaxSize()) {
                 val c = Color.White.copy(alpha = 0.35f)
@@ -722,10 +887,14 @@ private fun CameraContent() {
 
             focusPoint?.let { p ->
                 Box(
-                    Modifier.offset { IntOffset((p.x - with(density) { 32.dp.toPx() }).toInt(), (p.y - with(density) { 32.dp.toPx() }).toInt()) }
-                        .size(64.dp).border(1.5.dp, IosYellow, RoundedCornerShape(4.dp))
+                    Modifier.offset { IntOffset((p.x - with(density) { 36.dp.toPx() }).toInt(), (p.y - with(density) { 36.dp.toPx() }).toInt()) }
+                        .size(72.dp).border(1.5.dp, IosYellow, RoundedCornerShape(4.dp))
                 )
             }
+            if (focusLocked) Text(
+                "AE/AF LOCK", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 110.dp).clip(RoundedCornerShape(6.dp)).background(IosYellow).padding(horizontal = 10.dp, vertical = 3.dp)
+            )
 
             Box(Modifier.fillMaxSize().graphicsLayer { alpha = flashAnim.value }.background(Color.White))
 
@@ -733,7 +902,7 @@ private fun CameraContent() {
                 Text("$countdown", color = Color.White, fontSize = 110.sp, fontWeight = FontWeight.Light)
             }
 
-            // Top bar (iOS layout): flash | chevron | settings
+            // Top bar
             Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     GlassIconButton(
@@ -753,13 +922,16 @@ private fun CameraContent() {
                         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically
                     ) {
                         GlassIconButton(Ic.TIMER, 42.dp, settings.timerSec > 0) { settings.timerSec = when (settings.timerSec) { 0 -> 3; 3 -> 5; 5 -> 10; else -> 0 }; settings.save() }
-                        GlassIconButton(Ic.FILTER, 42.dp, settings.filter != 0 || settings.onlineFilter.isNotEmpty() || settings.lutOn) { panel = Panel.FILTERS }
-                        GlassIconButton(Ic.BEAUTY, 42.dp, settings.beauty) { panel = Panel.BEAUTY }
-                        GlassIconButton(Ic.AI, 42.dp, settings.aiEnabled) { panel = Panel.AI }
+                        GlassIconButton(Ic.FILTER, 42.dp, fxBar || mode == Mode.FILTERS) { fxBar = !fxBar }
+                        GlassIconButton(Ic.BEAUTY, 42.dp, settings.beauty || panel == Panel.BEAUTY) { panel = if (panel == Panel.BEAUTY) Panel.NONE else Panel.BEAUTY }
+                        GlassIconButton(Ic.AI, 42.dp, settings.aiEnabled || settings.aiLocal) {
+                            val on = !(settings.aiEnabled || settings.aiLocal)
+                            settings.aiLocal = on; settings.aiEnabled = on && aiKeys.connected().isNotEmpty(); settings.save()
+                            toast(if (on) "AI auto-enhance ON" else "AI auto-enhance OFF")
+                        }
                         if (mode == Mode.PRO) GlassIconButton(Ic.PRO, 42.dp, panel == Panel.PRO) { panel = Panel.PRO }
                     }
                 }
-                if (settings.timerSec > 0 && optionsOpen) Text("Timer ${settings.timerSec}s", color = IosYellow, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
                 Box(Modifier.padding(top = 10.dp)) {
                     androidx.compose.animation.AnimatedVisibility(isRecording || tlJob != null, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
                         Box(Modifier.clip(RoundedCornerShape(50)).background(Color(0xFFFF3B30))) {
@@ -773,27 +945,40 @@ private fun CameraContent() {
                             Text(savedMsg, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    androidx.compose.animation.AnimatedVisibility(busy, enter = scaleIn() + fadeIn(), exit = fadeOut()) {
-                        Text(busyText, color = fg(), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.glass(RoundedCornerShape(50), strong = true).padding(horizontal = 16.dp, vertical = 8.dp))
+                    androidx.compose.animation.AnimatedVisibility(pendingEdits > 0 && !isRecording && savedMsg.isEmpty(), enter = scaleIn() + fadeIn(), exit = fadeOut()) {
+                        Row(Modifier.glass(RoundedCornerShape(50), strong = true).padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AppIcon(Ic.AI, IosYellow, 14.dp)
+                            Text("Enhancing $pendingEdits…", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
 
-            // Bottom controls (iOS layout)
+            // Bottom controls
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 val hint = when {
+                    mode == Mode.FILTERS -> "Swipe to choose a filter · tap for photo · hold for video"
                     mode == Mode.PORTRAIT && !extOn -> "Background blur is applied after capture"
                     mode == Mode.HDR && !extOn -> "Hold steady: 3 exposures are merged"
                     mode == Mode.NIGHT && !extOn -> "Hold steady for low-light enhancement"
                     mode == Mode.TIMELAPSE -> "Takes a photo every ${settings.intervalSec}s"
+                    extraZoom > 1.05f && videoMode -> ""
                     else -> ""
                 }
                 if (hint.isNotEmpty()) Text(hint, color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp)
-                ZoomRow({ zoom }, { minZoom }, { maxZoom }) { zoomTo(it) }
+                if (mode == Mode.FILTERS || fxBar) FilterCarousel(
+                    fItems, selectedFilter,
+                    { i ->
+                        val it = fItems[i]
+                        settings.filter = it.apple; settings.onlineFilter = it.onlineId; if (it.onlineId.isNotEmpty() || it.apple != 0) settings.lutOn = false
+                        if (settings.haptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    },
+                    { panel = Panel.FILTERS }
+                )
+                ZoomRow({ zoom * extraZoom }, { minZoom }, { if (videoMode) maxZoom else maxZoom * 100f }) { setTotal(it, true) }
                 ModeRow(mode, enabled = !locked) { mode = it }
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 4.dp),
@@ -806,7 +991,13 @@ private fun CameraContent() {
                         val t = lastThumb
                         if (t != null) Image(t, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) else AppIcon(Ic.GALLERY, fg(), 24.dp)
                     }
-                    Shutter(red = mode == Mode.VIDEO || mode == Mode.TIMELAPSE, recording = isRecording || tlJob != null, busy = busy) { onShutter() }
+                    Shutter(
+                        red = mode == Mode.VIDEO || mode == Mode.TIMELAPSE || (mode == Mode.FILTERS && isRecording),
+                        recording = isRecording || tlJob != null, busy = busy,
+                        onTap = { onShutterTap() },
+                        onHold = if (mode == Mode.FILTERS) ({ if (!isRecording) toggleRecording() }) else null,
+                        onRelease = { if (mode == Mode.FILTERS && isRecording) toggleRecording() }
+                    )
                     Box(
                         Modifier.size(52.dp).graphicsLayer { rotationZ = flipAngle }.glass(CircleShape).bounceClick(enabled = !locked) {
                             flipRot += 180f
@@ -817,7 +1008,12 @@ private fun CameraContent() {
                 }
             }
 
-            // Frosted backdrop behind panels
+            // Compact live beauty card (no dim: you see the preview while adjusting)
+            AnimatedVisibility(
+                panel == Panel.BEAUTY, modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 236.dp),
+                enter = slideInVertically(spring(0.8f)) { it / 2 } + fadeIn(), exit = fadeOut()
+            ) { BeautyCard(settings) { closePanel() } }
+
             AnimatedVisibility(panelOpen, enter = fadeIn(), exit = fadeOut()) {
                 Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { closePanel() } }) {
                     backdrop?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
@@ -847,7 +1043,6 @@ private fun CameraContent() {
                                 }
                             }
                         )
-                        Panel.BEAUTY -> BeautyPanel(settings)
                         Panel.AI -> AiPanel(
                             settings, aiKeys,
                             { url -> runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } },
