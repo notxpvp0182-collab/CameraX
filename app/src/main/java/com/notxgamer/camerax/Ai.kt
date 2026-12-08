@@ -22,7 +22,9 @@ enum class AiProvider(val label: String, val keyUrl: String) {
 
 data class AiAdjust(
     val brightness: Float = 0f, val contrast: Float = 1f, val saturation: Float = 1f,
-    val warmth: Float = 0f, val sharpen: Float = 0f
+    val warmth: Float = 0f, val sharpen: Float = 0f,
+    val shadows: Float = 0f, val highlights: Float = 0f, val skin: Float = 0f, val blur: Float = 0f,
+    val grade: Int = 0, val subject: String = "other"
 )
 
 /** API keys are stored encrypted on-device (AES256) and are only sent to the provider you connect. */
@@ -63,14 +65,20 @@ class AiKeys(ctx: Context) {
 
 object AiClient {
     private const val PROMPT =
-        "You are a professional photo editor. Look at this photo and return ONLY a JSON object with subtle, natural " +
-            "enhancement values: {\"brightness\": number from -0.2 to 0.2, \"contrast\": 0.9 to 1.25, " +
-            "\"saturation\": 0.9 to 1.3, \"warmth\": -0.5 to 0.5, \"sharpen\": 0 to 0.6}. No other text."
+        "You are an expert photo retoucher and colorist. First study the whole photo carefully: find the main subject " +
+            "(person, object, food, landscape, night scene), where focus should be, lighting problems (dark faces, blown highlights, " +
+            "crushed shadows, color cast), distracting background and skin condition. Then decide professional, natural edits. " +
+            "Reply with ONLY one JSON object and nothing else: {\"subject\":\"person|object|food|landscape|night|other\"," +
+            "\"brightness\":-0.2..0.2,\"contrast\":0.9..1.3,\"saturation\":0.85..1.35,\"warmth\":-0.6..0.6," +
+            "\"shadows\":0..1,\"highlights\":0..1,\"sharpen\":0..0.7,\"skin\":0..1,\"blur\":0..1," +
+            "\"grade\":\"Original|Vivid|Vivid Warm|Vivid Cool|Dramatic|Dramatic Warm|Dramatic Cool|Mono|Silvertone|Noir|Instant|Fade|Chrome|Process|Transfer|Tonal\"}. " +
+            "skin = skin smoothing only if a face is clearly visible, else 0. blur = background blur to isolate a person, 0 for non-person. " +
+            "Be subtle, never over-edit, keep skin tones natural."
 
     private fun http(method: String, url: String, headers: Map<String, String>, body: String?): Pair<Int, String> {
         val c = URL(url).openConnection() as HttpURLConnection
         try {
-            c.requestMethod = method; c.connectTimeout = 15000; c.readTimeout = 40000
+            c.requestMethod = method; c.connectTimeout = 15000; c.readTimeout = 70000
             headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
             if (body != null) { c.doOutput = true; c.outputStream.use { it.write(body.toByteArray()) } }
             val code = c.responseCode
@@ -145,11 +153,11 @@ object AiClient {
                         .put(JSONObject().put("text", PROMPT))
                         .put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", b64)))))).toString()
                 AiProvider.OPENAI, AiProvider.GROK -> (if (p == AiProvider.OPENAI) "https://api.openai.com/v1/chat/completions" else "https://api.x.ai/v1/chat/completions") to
-                    JSONObject().put("model", model).put("max_tokens", 300)
+                    JSONObject().put("model", model).put("max_tokens", 500)
                         .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", JSONArray()
                             .put(JSONObject().put("type", "text").put("text", PROMPT))
                             .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64")))))).toString()
-                AiProvider.CLAUDE -> "https://api.anthropic.com/v1/messages" to JSONObject().put("model", model).put("max_tokens", 300)
+                AiProvider.CLAUDE -> "https://api.anthropic.com/v1/messages" to JSONObject().put("model", model).put("max_tokens", 500)
                     .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", JSONArray()
                         .put(JSONObject().put("type", "image").put("source", JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", b64)))
                         .put(JSONObject().put("type", "text").put("text", PROMPT))))).toString()
@@ -170,7 +178,13 @@ object AiClient {
                 contrast = a.optDouble("contrast", 1.0).toFloat().coerceIn(0.9f, 1.25f),
                 saturation = a.optDouble("saturation", 1.0).toFloat().coerceIn(0.9f, 1.3f),
                 warmth = a.optDouble("warmth", 0.0).toFloat().coerceIn(-0.5f, 0.5f),
-                sharpen = a.optDouble("sharpen", 0.0).toFloat().coerceIn(0f, 0.6f)
+                sharpen = a.optDouble("sharpen", 0.0).toFloat().coerceIn(0f, 0.7f),
+                shadows = a.optDouble("shadows", 0.0).toFloat().coerceIn(0f, 1f),
+                highlights = a.optDouble("highlights", 0.0).toFloat().coerceIn(0f, 1f),
+                skin = a.optDouble("skin", 0.0).toFloat().coerceIn(0f, 1f),
+                blur = a.optDouble("blur", 0.0).toFloat().coerceIn(0f, 1f),
+                grade = FilterLib.names.indexOfFirst { it.equals(a.optString("grade", "Original"), true) }.coerceAtLeast(0),
+                subject = a.optString("subject", "other")
             )
         } catch (e: Throwable) { null }
     }

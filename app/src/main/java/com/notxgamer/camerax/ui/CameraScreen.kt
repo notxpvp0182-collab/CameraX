@@ -153,6 +153,8 @@ import com.notxgamer.camerax.AppSettings
 import com.notxgamer.camerax.CubeLut
 import com.notxgamer.camerax.FilterLib
 import com.notxgamer.camerax.FilterStore
+import com.notxgamer.camerax.Lenses
+import androidx.compose.ui.graphics.drawscope.scale
 import com.notxgamer.camerax.OnlineFilterState
 import com.notxgamer.camerax.PerfMode
 import com.notxgamer.camerax.PostParams
@@ -185,7 +187,8 @@ private enum class Mode(val label: String, val ext: Int?) {
 private enum class Panel { NONE, SETTINGS, FILTERS, BEAUTY, PRO, AI, GALLERY }
 
 class FaceState {
-    var overlays by mutableStateOf<List<FaceOverlay>>(emptyList())
+    var patches by mutableStateOf<List<FaceOverlay>>(emptyList())
+    var layer by mutableStateOf<ImageBitmap?>(null)
     var w by mutableIntStateOf(0)
     var h by mutableIntStateOf(0)
 }
@@ -228,16 +231,21 @@ private fun resSel(longSide: Int, wide: Boolean) = ResolutionSelector.Builder()
         ResolutionStrategy(android.util.Size(longSide, if (wide) longSide * 9 / 16 else longSide * 3 / 4), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
     ).build()
 
-private class FItem(val name: String, val apple: Int, val onlineId: String, val matrix: FloatArray)
+private class FItem(val name: String, val kind: Int, val id: Int, val onlineId: String, val matrix: FloatArray, val emoji: String = "")
 
 @Composable
-private fun FaceLayer(st: FaceState, fill: Boolean) {
+private fun FaceLayer(st: FaceState, fill: Boolean, front: Boolean) {
     Canvas(Modifier.fillMaxSize()) {
         val fw = st.w; val fh = st.h
         if (fw <= 0 || fh <= 0) return@Canvas
         val sc = if (fill) max(size.width / fw, size.height / fh) else minOf(size.width / fw, size.height / fh)
         val ox = (size.width - fw * sc) / 2f; val oy = (size.height - fh * sc) / 2f
-        st.overlays.forEach { o ->
+        st.layer?.let { lay ->
+            val off = IntOffset(ox.roundToInt(), oy.roundToInt()); val dst = IntSize((fw * sc).roundToInt(), (fh * sc).roundToInt())
+            if (front) scale(-1f, 1f, Offset(size.width / 2f, size.height / 2f)) { drawImage(lay, dstOffset = off, dstSize = dst) }
+            else drawImage(lay, dstOffset = off, dstSize = dst)
+        }
+        st.patches.forEach { o ->
             drawImage(
                 o.img,
                 dstOffset = IntOffset((ox + o.rect.left * fw * sc).roundToInt(), (oy + o.rect.top * fh * sc).roundToInt()),
@@ -249,21 +257,25 @@ private fun FaceLayer(st: FaceState, fill: Boolean) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FilterCarousel(items: List<FItem>, selected: Int, onSelect: (Int) -> Unit, onStore: () -> Unit) {
+private fun FilterCarousel(items: List<FItem>, selected: Int, tabKey: Int, onSelect: (Int) -> Unit, onStore: () -> Unit) {
     val state = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val half = (LocalConfiguration.current.screenWidthDp / 2 - 31).coerceAtLeast(0)
     val fling = rememberSnapFlingBehavior(state)
-    LaunchedEffect(Unit) { state.scrollToItem(selected.coerceIn(0, (items.size - 1).coerceAtLeast(0))) }
+    LaunchedEffect(tabKey) { state.scrollToItem(selected.coerceIn(0, (items.size - 1).coerceAtLeast(0))) }
     fun centerIndex(): Int {
         val info = state.layoutInfo
         val c = (info.viewportStartOffset + info.viewportEndOffset) / 2f
         return info.visibleItemsInfo.minByOrNull { abs(it.offset + it.size / 2f - c) }?.index ?: 0
     }
-    LaunchedEffect(state, items.size) {
-        snapshotFlow { state.isScrollInProgress }.filter { !it }.collect {
-            val i = centerIndex()
-            if (i < items.size && i != selected) onSelect(i)
+    LaunchedEffect(state, tabKey) {
+        var was = false
+        snapshotFlow { state.isScrollInProgress }.collect { now ->
+            if (was && !now) {
+                val i = centerIndex()
+                if (i < items.size && i != selected) onSelect(i)
+            }
+            was = now
         }
     }
     LazyRow(
@@ -275,7 +287,10 @@ private fun FilterCarousel(items: List<FItem>, selected: Int, onSelect: (Int) ->
             val sz by animateDpAsState(if (sel) 62.dp else 48.dp, spring(0.65f), label = "fc")
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.bounceClick { scope.launch { state.animateScrollToItem(i) } }) {
                 Box(Modifier.size(62.dp), contentAlignment = Alignment.Center) {
-                    Canvas(Modifier.size(sz).border(if (sel) 3.dp else 1.dp, if (sel) Color.White else Color.White.copy(alpha = 0.5f), CircleShape).clip(CircleShape)) {
+                    val ring = Modifier.size(sz).border(if (sel) 3.dp else 1.dp, if (sel) Color.White else Color.White.copy(alpha = 0.5f), CircleShape).clip(CircleShape)
+                    if (it.emoji.isNotEmpty() || it.kind == 0) Box(ring.background(Color.White.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                        if (it.emoji.isNotEmpty()) Text(it.emoji, fontSize = 22.sp) else Text("✕", color = Color.White, fontSize = 16.sp)
+                    } else Canvas(ring) {
                         drawCircle(
                             brush = Brush.linearGradient(listOf(Color(0xFFFF9A44), Color(0xFFFC6076), Color(0xFF6A82FB), Color(0xFF30D5C8))),
                             colorFilter = ColorFilter.colorMatrix(CColorMatrix(it.matrix))
@@ -285,7 +300,7 @@ private fun FilterCarousel(items: List<FItem>, selected: Int, onSelect: (Int) ->
                 Text(it.name, color = if (sel) IosYellow else Color.White.copy(alpha = 0.85f), fontSize = 10.sp, maxLines = 1)
             }
         }
-        item { Box(Modifier.size(48.dp).glass(CircleShape).bounceClick { onStore() }, contentAlignment = Alignment.Center) { AppIcon(Ic.DOWNLOAD, Color.White, 20.dp) } }
+        item { Box(Modifier.size(48.dp).glass(CircleShape).bounceClick { onStore() }, contentAlignment = Alignment.Center) { AppIcon(Ic.PRO, Color.White, 20.dp) } }
     }
 }
 
@@ -424,8 +439,15 @@ private fun CameraContent() {
     val extraAnim = animateFloatAsState(extraZoom, spring(0.8f), label = "xz")
 
     val tracker = remember {
-        FaceTracker({ settings.beautyLevel }, { lens == CameraSelector.LENS_FACING_FRONT }) { list, w, h ->
-            faceState.overlays = list; faceState.w = w; faceState.h = h; glParams.faceOn = list.isNotEmpty()
+        FaceTracker({
+            TrackCfg(
+                if (settings.beauty) settings.beautyLevel else 0f, lens == CameraSelector.LENS_FACING_FRONT,
+                if ((mode == Mode.PORTRAIT && !extOn) || ((mode == Mode.VIDEO || mode == Mode.FILTERS) && settings.videoPortrait)) settings.portraitBlur else 0f,
+                settings.lensId
+            )
+        }) { r ->
+            faceState.patches = r.patches; faceState.layer = r.layer?.asImageBitmap(); faceState.w = r.w; faceState.h = r.h
+            glParams.overlay = r.layer; glParams.faceOn = r.patches.isNotEmpty()
         }
     }
     val hasLut = remember(lutVersion) { CubeLut.file(ctx).exists() }
@@ -436,17 +458,30 @@ private fun CameraContent() {
     fun toast(msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
     fun closePanel() { panel = Panel.NONE; settings.save() }
 
-    val fItems = remember(onlineSt.filters.size, onlineSt.downloaded.size) {
+    var fxTab by remember { mutableIntStateOf(0) }
+    val fItems = remember(fxTab, onlineSt.filters.size, onlineSt.downloaded.size) {
         val l = ArrayList<FItem>()
-        FilterLib.names.forEachIndexed { i, n -> l.add(FItem(n, i, "", FilterLib.preset(i).array)) }
-        onlineSt.filters.filter { it.id in onlineSt.downloaded }.forEach { l.add(FItem(it.name, 0, it.id, it.matrix)) }
+        if (fxTab == 0) {
+            l.add(FItem("None", 0, 0, "", FilterLib.preset(0).array))
+            Lenses.names.forEachIndexed { i, n -> l.add(FItem(n, 1, i + 1, "", FilterLib.preset(0).array, Lenses.emoji[i])) }
+            onlineSt.filters.filter { it.id in onlineSt.downloaded }.forEach { l.add(FItem(it.name, 2, 0, it.id, it.matrix)) }
+        } else FilterLib.names.forEachIndexed { i, n -> l.add(FItem(n, 3, i, "", FilterLib.preset(i).array)) }
         l
     }
     val selectedFilter = fItems.indexOfFirst {
-        if (settings.onlineFilter.isNotEmpty()) it.onlineId == settings.onlineFilter else it.onlineId.isEmpty() && it.apple == settings.filter
+        when (it.kind) {
+            0 -> settings.lensId == 0 && settings.onlineFilter.isEmpty()
+            1 -> settings.lensId == it.id
+            2 -> settings.lensId == 0 && settings.onlineFilter == it.onlineId
+            else -> settings.filter == it.id
+        }
     }.coerceAtLeast(0)
 
-    LaunchedEffect(Unit) { FilterStore.loadCached(ctx, onlineSt) }
+    LaunchedEffect(Unit) {
+        FilterStore.loadCached(ctx, onlineSt)
+        FilterStore.refresh(ctx, onlineSt)
+        onlineSt.filters.toList().filter { it.id !in onlineSt.downloaded }.forEach { FilterStore.download(ctx, onlineSt, it) }
+    }
     LaunchedEffect(savedTick) { lastThumb = loadLatestThumb(ctx) }
     LaunchedEffect(flashTick) { if (flashTick > 0) { flashAnim.snapTo(0.75f); flashAnim.animateTo(0f, tween(260)) } }
     LaunchedEffect(savedMsg) { if (savedMsg.isNotEmpty()) { delay(2500); savedMsg = "" } }
@@ -454,8 +489,9 @@ private fun CameraContent() {
     LaunchedEffect(settings.fullPreview) {
         previewView.scaleType = if (settings.fullPreview) PreviewView.ScaleType.FILL_CENTER else PreviewView.ScaleType.FIT_CENTER
     }
-    LaunchedEffect(mode, filterActive, settings.beauty, settings.horizonLock) {
-        if (!videoMode) glLatch = false else if (filterActive || settings.beauty || settings.horizonLock) glLatch = true
+    LaunchedEffect(mode, filterActive, settings.beauty, settings.horizonLock, settings.lensId, settings.videoPortrait) {
+        if (!videoMode) glLatch = false
+        else if (filterActive || settings.beauty || settings.horizonLock || settings.lensId != 0 || settings.videoPortrait) glLatch = true
     }
     LaunchedEffect(settings.onlineFilter, settings.lutOn, lutVersion, onlineSt.filters.size, onlineSt.downloaded.size) {
         activeLut = withContext(Dispatchers.IO) {
@@ -505,10 +541,10 @@ private fun CameraContent() {
     }
 
     val needGl = videoMode && glLatch && !glFailed
-    LaunchedEffect(lens, mode, settings.perf, settings.fps60, settings.uhd, settings.stabilize, settings.beauty, needGl) {
+    LaunchedEffect(lens, mode, settings.perf, settings.fps60, settings.uhd, settings.stabilize, settings.beauty, needGl, settings.lensId != 0, settings.videoPortrait) {
         tlJob?.cancel(); tlJob = null
         recording?.stop(); recording = null; isRecording = false
-        faceState.overlays = emptyList()
+        faceState.patches = emptyList(); faceState.layer = null; glParams.overlay = null
         extraZoom = 1f
         try {
             val provider = ProcessCameraProvider.getInstance(ctx).await(exec)
@@ -526,13 +562,14 @@ private fun CameraContent() {
                 selector = extMgr.getExtensionEnabledCameraSelector(base, em); extActive = true
             }
             extOn = extActive
+            val needAnalysis = settings.beauty || settings.lensId != 0 || (mode == Mode.PORTRAIT && !extActive) || (videoMode && settings.videoPortrait)
 
             val perf = settings.perf
             val wide = videoMode
             val prevLong = when (perf) { PerfMode.LOW -> 960; PerfMode.BALANCED -> 1280; PerfMode.HIGH -> 1920 }
             val preview = Preview.Builder().setResolutionSelector(resSel(prevLong, wide)).build()
                 .also { it.setSurfaceProvider(previewView.surfaceProvider) }
-            val analysis = if (settings.beauty && !extActive) {
+            val analysis = if (needAnalysis && !extActive) {
                 ImageAnalysis.Builder()
                     .setResolutionSelector(resSel(if (perf == PerfMode.LOW) 320 else 480, wide))
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
@@ -587,7 +624,7 @@ private fun CameraContent() {
             if (cam == null) { usedAnalysis = false; cam = tryBind(cases, needGl) }
             if (cam == null && needGl) { glFailed = true; cam = tryBind(cases, false) }
             if (cam == null) throw IllegalStateException("This camera mode is not supported on this device")
-            if (analysis != null && !usedAnalysis) toast("Live beauty preview unavailable in this mode")
+            if (analysis != null && !usedAnalysis) toast("Live effects preview unavailable in this mode")
             camera = cam
             val zs = cam.cameraInfo.zoomState
             zs.removeObservers(lifecycleOwner)
@@ -670,7 +707,7 @@ private fun CameraContent() {
         night = m == Mode.NIGHT && !ext, maxSide = settings.maxProcessSide,
         portraitBlur = if (m == Mode.PORTRAIT && !ext) settings.portraitBlur else null,
         autoEnhance = settings.aiLocal, ai = ai, jpegQuality = settings.jpegQuality, hdrTone = hdrTone,
-        cropZoom = crop, aiStrength = settings.aiStrength
+        cropZoom = crop, aiStrength = settings.aiStrength, lens = settings.lensId
     )
 
     suspend fun captureHdr(ic: ImageCapture): Pair<Uri?, Boolean> {
@@ -837,7 +874,7 @@ private fun CameraContent() {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             Box(Modifier.fillMaxSize().graphicsLayer { scaleX = extraAnim.value; scaleY = extraAnim.value }) {
                 AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
-                if (settings.beauty) FaceLayer(faceState, settings.fullPreview)
+                FaceLayer(faceState, settings.fullPreview, lens == CameraSelector.LENS_FACING_FRONT)
             }
 
             Box(
@@ -924,6 +961,7 @@ private fun CameraContent() {
                         GlassIconButton(Ic.TIMER, 42.dp, settings.timerSec > 0) { settings.timerSec = when (settings.timerSec) { 0 -> 3; 3 -> 5; 5 -> 10; else -> 0 }; settings.save() }
                         GlassIconButton(Ic.FILTER, 42.dp, fxBar || mode == Mode.FILTERS) { fxBar = !fxBar }
                         GlassIconButton(Ic.BEAUTY, 42.dp, settings.beauty || panel == Panel.BEAUTY) { panel = if (panel == Panel.BEAUTY) Panel.NONE else Panel.BEAUTY }
+                        if (videoMode) GlassIconButton(Ic.BLUR, 42.dp, settings.videoPortrait) { settings.videoPortrait = !settings.videoPortrait; settings.save() }
                         GlassIconButton(Ic.AI, 42.dp, settings.aiEnabled || settings.aiLocal) {
                             val on = !(settings.aiEnabled || settings.aiLocal)
                             settings.aiLocal = on; settings.aiEnabled = on && aiKeys.connected().isNotEmpty(); settings.save()
@@ -968,16 +1006,28 @@ private fun CameraContent() {
                     extraZoom > 1.05f && videoMode -> ""
                     else -> ""
                 }
-                if (hint.isNotEmpty()) Text(hint, color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp)
-                if (mode == Mode.FILTERS || fxBar) FilterCarousel(
-                    fItems, selectedFilter,
-                    { i ->
-                        val it = fItems[i]
-                        settings.filter = it.apple; settings.onlineFilter = it.onlineId; if (it.onlineId.isNotEmpty() || it.apple != 0) settings.lutOn = false
-                        if (settings.haptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    },
-                    { panel = Panel.FILTERS }
-                )
+                androidx.compose.animation.AnimatedVisibility(mode == Mode.FILTERS || fxBar, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GlassPill("LENSES", fxTab == 0) { fxTab = 0 }
+                            GlassPill("iOS", fxTab == 1) { fxTab = 1 }
+                        }
+                        FilterCarousel(
+                            fItems, selectedFilter, fxTab,
+                            { i ->
+                                val it = fItems[i]
+                                when (it.kind) {
+                                    0 -> { settings.lensId = 0; settings.onlineFilter = "" }
+                                    1 -> settings.lensId = it.id
+                                    2 -> { settings.onlineFilter = it.onlineId; settings.filter = 0; settings.lutOn = false }
+                                    else -> { settings.filter = it.id; settings.onlineFilter = ""; settings.lutOn = false }
+                                }
+                                if (settings.haptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                            { panel = Panel.FILTERS }
+                        )
+                    }
+                }
                 ZoomRow({ zoom * extraZoom }, { minZoom }, { if (videoMode) maxZoom else maxZoom * 100f }) { setTotal(it, true) }
                 ModeRow(mode, enabled = !locked) { mode = it }
                 Row(
@@ -1032,17 +1082,7 @@ private fun CameraContent() {
                             settings, caps, qualities,
                             mapOf("HDR" to (extAvail[Mode.HDR] == true), "Night" to (extAvail[Mode.NIGHT] == true), "Portrait" to (extAvail[Mode.PORTRAIT] == true))
                         ) { panel = Panel.AI }
-                        Panel.FILTERS -> FiltersPanel(
-                            settings, hasLut, onlineSt, { lutPicker.launch(arrayOf("*/*")) },
-                            { scope.launch { FilterStore.refresh(ctx, onlineSt) } },
-                            { id ->
-                                val f = onlineSt.filters.firstOrNull { it.id == id }
-                                if (f != null) scope.launch {
-                                    if (FilterStore.download(ctx, onlineSt, f)) { settings.onlineFilter = id; settings.filter = 0; settings.lutOn = false; toast("${f.name} downloaded") }
-                                    else toast("Download failed")
-                                }
-                            }
-                        )
+                        Panel.FILTERS -> FiltersPanel(settings, hasLut) { lutPicker.launch(arrayOf("*/*")) }
                         Panel.AI -> AiPanel(
                             settings, aiKeys,
                             { url -> runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } },

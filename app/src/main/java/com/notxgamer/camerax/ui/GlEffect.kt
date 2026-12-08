@@ -1,6 +1,8 @@
 package com.notxgamer.camerax.ui
 
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
+import android.opengl.GLUtils
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -32,6 +34,7 @@ class GlParams {
     @Volatile var faceOn = false
     @Volatile var roll = 0f
     @Volatile var lockHorizon = false
+    @Volatile var overlay: Bitmap? = null
 }
 
 /**
@@ -49,6 +52,8 @@ class VideoGlProcessor(private val params: GlParams, private val onError: (Throw
     private var pbuf: EGLSurface = EGL14.EGL_NO_SURFACE
     private var program = 0
     private var oesTex = 0
+    private var ovTex = 0
+    private var ovBmp: Bitmap? = null
     private var st: SurfaceTexture? = null
     private val outputs = LinkedHashMap<SurfaceOutput, EGLSurface>()
     private val texMat = FloatArray(16)
@@ -120,6 +125,16 @@ class VideoGlProcessor(private val params: GlParams, private val onError: (Throw
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        val t2 = IntArray(1)
+        GLES20.glGenTextures(1, t2, 0)
+        ovTex = t2[0]
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ovTex)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         ready = true
     }
 
@@ -148,6 +163,15 @@ class VideoGlProcessor(private val params: GlParams, private val onError: (Throw
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
         fun u(n: String) = GLES20.glGetUniformLocation(program, n)
         GLES20.glUniform1i(u("uSampler"), 0)
+        val ov = params.overlay
+        if (ov != null && !ov.isRecycled) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ovTex)
+            if (ovBmp !== ov) { GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, ov, 0); ovBmp = ov }
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glUniform1i(u("uOv"), 1)
+            GLES20.glUniform1f(u("uOvOn"), 1f)
+        } else GLES20.glUniform1f(u("uOvOn"), 0f)
         GLES20.glUniformMatrix4fv(u("uTex"), 1, false, outMat, 0)
         val m = params.matrix
         GLES20.glUniformMatrix3fv(u("uCM"), 1, false, floatArrayOf(m[0], m[5], m[10], m[1], m[6], m[11], m[2], m[7], m[12]), 0)
@@ -231,6 +255,8 @@ uniform float uAspect;
 uniform float uRoll;
 uniform float uScale;
 uniform vec2 uTexel;
+uniform sampler2D uOv;
+uniform float uOvOn;
 
 vec3 fetch(vec2 q) {
   vec2 c = q - 0.5;
@@ -272,7 +298,11 @@ void main() {
       o = o * (1.0 + 0.08 * k) + 0.02 * k;
     }
   }
-  vec3 r = uCM * o + uOff;
+  vec3 r = clamp(uCM * o + uOff, 0.0, 1.0);
+  if (uOvOn > 0.5) {
+    vec4 ov = texture2D(uOv, vec2(vQuad.x, 1.0 - vQuad.y));
+    r = r * (1.0 - ov.a) + ov.rgb;
+  }
   gl_FragColor = vec4(clamp(r, 0.0, 1.0), 1.0);
 }
 """

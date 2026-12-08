@@ -45,6 +45,8 @@ class AppSettings(ctx: Context) {
     var fullPreview by mutableStateOf(sp.getBoolean("fullPreview", false))
     var aiEnabled by mutableStateOf(sp.getBoolean("aiOn", false))
     var aiLocal by mutableStateOf(sp.getBoolean("aiLocal", true))
+    var lensId by mutableIntStateOf(sp.getInt("lensId", 0))
+    var videoPortrait by mutableStateOf(sp.getBoolean("videoPortrait", false))
     var aiProvider by mutableStateOf(sp.getString("aiProvider", "AUTO") ?: "AUTO")
 
     fun save() {
@@ -62,6 +64,7 @@ class AppSettings(ctx: Context) {
             .putBoolean("sound", shutterSound).putBoolean("haptics", haptics)
             .putBoolean("mirror", mirrorFront).putBoolean("keepOrig", keepOriginal)
             .putFloat("aiStrength", aiStrength).putBoolean("subjFocus", autoSubjectFocus).putBoolean("fullPreview", fullPreview)
+            .putInt("lensId", lensId).putBoolean("videoPortrait", videoPortrait)
             .putBoolean("aiOn", aiEnabled).putBoolean("aiLocal", aiLocal).putString("aiProvider", aiProvider)
             .apply()
     }

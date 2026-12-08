@@ -10,6 +10,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.Rect
+import android.graphics.RectF
 import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
 import com.google.mlkit.vision.common.InputImage
@@ -143,7 +144,7 @@ class CubeLut(private val n: Int, private val d: FloatArray) {
     }
 }
 
-private data class DetFace(val box: Rect, val leftEye: PointF?, val rightEye: PointF?)
+private data class DetFace(val box: Rect, val leftEye: PointF?, val rightEye: PointF?, val nose: PointF? = null, val mouth: PointF? = null, val roll: Float = 0f)
 
 private suspend fun detectFaces(bmp: Bitmap): List<DetFace> {
     val scale = 960f / max(bmp.width, bmp.height)
@@ -168,7 +169,10 @@ private suspend fun detectFaces(bmp: Bitmap): List<DetFace> {
         DetFace(
             Rect((b.left * inv).toInt(), (b.top * inv).toInt(), (b.right * inv).toInt(), (b.bottom * inv).toInt()),
             sc(f.getLandmark(FaceLandmark.LEFT_EYE)?.position),
-            sc(f.getLandmark(FaceLandmark.RIGHT_EYE)?.position)
+            sc(f.getLandmark(FaceLandmark.RIGHT_EYE)?.position),
+            sc(f.getLandmark(FaceLandmark.NOSE_BASE)?.position),
+            sc(f.getLandmark(FaceLandmark.MOUTH_BOTTOM)?.position),
+            f.headEulerAngleZ
         )
     }
 }
@@ -245,11 +249,14 @@ data class PostParams(
     val rollDeg: Float?, val night: Boolean, val maxSide: Int,
     val portraitBlur: Float? = null, val autoEnhance: Boolean = false,
     val ai: AiAdjust? = null, val jpegQuality: Int = 95, val hdrTone: Boolean = false,
-    val cropZoom: Float = 1f, val aiStrength: Float = 0.6f
+    val cropZoom: Float = 1f, val aiStrength: Float = 0.6f,
+    val lens: Int = 0, val warmth: Float = 0f, val shadows: Float = 0f, val highlights: Float = 0f,
+    val sharpen: Float = 0f, val rotate: Int = 0, val flipH: Boolean = false
 ) {
     val needed: Boolean
         get() = !FilterLib.isIdentity(filter, brightness, contrast, saturation) || lut != null || beauty ||
-            rollDeg != null || night || portraitBlur != null || autoEnhance || ai != null || hdrTone || cropZoom > 1.02f
+            rollDeg != null || night || portraitBlur != null || autoEnhance || ai != null || hdrTone || cropZoom > 1.02f ||
+            lens > 0 || warmth != 0f || shadows != 0f || highlights != 0f || sharpen > 0f || rotate != 0 || flipH
 }
 
 /**
@@ -467,7 +474,7 @@ fun decodeOriented(open: () -> InputStream?, maxSide: Int): Bitmap? {
 }
 
 fun jpegForAi(ctx: Context, uri: Uri): ByteArray? = try {
-    val b = decodeOriented({ ctx.contentResolver.openInputStream(uri) }, 768)
+    val b = decodeOriented({ ctx.contentResolver.openInputStream(uri) }, 1024)
     b?.let { val o = java.io.ByteArrayOutputStream(); it.compress(Bitmap.CompressFormat.JPEG, 80, o); it.recycle(); o.toByteArray() }
 } catch (e: Throwable) { null }
 
@@ -542,10 +549,26 @@ fun frost(bmp: Bitmap): Bitmap {
     return out
 }
 
+private fun toneAdjust(px: IntArray, shadows: Float, highlights: Float) {
+    for (i in px.indices) {
+        val c = px[i]
+        val r = (c shr 16) and 255; val g = (c shr 8) and 255; val b = c and 255
+        val l = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+        val k = 1f + shadows * 0.7f * (1f - l) * (1f - l) - highlights * 0.35f * l * l
+        px[i] = (0xFF shl 24) or ((r * k).toInt().coerceIn(0, 255) shl 16) or ((g * k).toInt().coerceIn(0, 255) shl 8) or (b * k).toInt().coerceIn(0, 255)
+    }
+}
+
 /** Runs the full effect pipeline on a bitmap and returns the result (src is never recycled). */
 suspend fun processBitmap(src: Bitmap, p: PostParams): Bitmap {
     var bmp = src
     fun swap(n: Bitmap): Bitmap { if (bmp !== src) bmp.recycle(); bmp = n; return n }
+    if (p.rotate != 0 || p.flipH) {
+        val m = Matrix()
+        if (p.flipH) m.postScale(-1f, 1f)
+        m.postRotate(p.rotate * 90f)
+        swap(Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true))
+    }
     p.rollDeg?.let { roll ->
         val w = bmp.width; val h = bmp.height
         val rad = Math.toRadians(abs(roll).toDouble())
@@ -568,36 +591,55 @@ suspend fun processBitmap(src: Bitmap, p: PostParams): Bitmap {
         swap(up)
     }
     if (!bmp.isMutable) swap(bmp.copy(Bitmap.Config.ARGB_8888, true))
-    p.portraitBlur?.let { portraitBlur(bmp, it) }
-    if (p.beauty) beautify(bmp, detectFaces(bmp), p.beautyLevel)
+    val k = p.aiStrength
     val ai = p.ai?.let { a ->
-        val k = p.aiStrength
-        AiAdjust(a.brightness * k, 1f + (a.contrast - 1f) * k, 1f + (a.saturation - 1f) * k, a.warmth * k, a.sharpen * k)
+        AiAdjust(a.brightness * k, 1f + (a.contrast - 1f) * k, 1f + (a.saturation - 1f) * k, a.warmth * k, a.sharpen * k,
+            a.shadows * k, a.highlights * k, a.skin * k, a.blur * k, a.grade, a.subject)
     }
+    val person = ai?.subject == "person"
+    val blurLevel = p.portraitBlur ?: if (ai != null && person && ai.blur > 0.25f) ai.blur else null
+    blurLevel?.let { portraitBlur(bmp, it) }
+    val beautyOn = p.beauty || (ai != null && person && ai.skin > 0.25f)
+    val beautyLvl = if (p.beauty) p.beautyLevel else (ai?.skin ?: 0f)
+    var faces: List<DetFace>? = null
+    if (beautyOn || p.lens > 0) faces = detectFaces(bmp)
+    if (beautyOn) beautify(bmp, faces.orEmpty(), beautyLvl)
     val w = bmp.width; val h = bmp.height
-    if (p.night || p.lut != null || p.autoEnhance || p.hdrTone || (ai?.sharpen ?: 0f) > 0.02f) {
+    val shadows = p.shadows + (ai?.shadows ?: 0f); val highlights = p.highlights + (ai?.highlights ?: 0f)
+    val sharp = p.sharpen + (ai?.sharpen ?: 0f)
+    if (p.night || p.lut != null || p.autoEnhance || p.hdrTone || sharp > 0.02f || shadows > 0.02f || highlights > 0.02f) {
         val px = IntArray(w * h)
         bmp.getPixels(px, 0, w, 0, 0, w, h)
         if (p.hdrTone) hdrTone(px, w, h)
         if (p.night) nightEnhance(px, w, h)
         if (p.autoEnhance) autoLevels(px)
-        ai?.let { if (it.sharpen > 0.02f) sharpenPx(px, w, h, it.sharpen) }
+        if (shadows > 0.02f || highlights > 0.02f) toneAdjust(px, shadows, highlights)
+        if (sharp > 0.02f) sharpenPx(px, w, h, sharp.coerceAtMost(0.8f))
         p.lut?.apply(px)
         bmp.setPixels(px, 0, w, 0, 0, w, h)
     }
-    val needMatrix = !FilterLib.isIdentity(p.filter, p.brightness, p.contrast, p.saturation) ||
-        (ai != null && (ai.brightness != 0f || ai.contrast != 1f || ai.saturation != 1f || ai.warmth != 0f))
+    val filterIdx = if (p.filter == 0 && ai != null && ai.grade > 0) ai.grade else p.filter
+    val warm = p.warmth + (ai?.warmth ?: 0f)
+    val needMatrix = !FilterLib.isIdentity(filterIdx, p.brightness, p.contrast, p.saturation) || warm != 0f ||
+        (ai != null && (ai.brightness != 0f || ai.contrast != 1f || ai.saturation != 1f))
     if (needMatrix) {
-        val m = FilterLib.combined(p.filter, p.brightness, p.contrast, p.saturation)
+        val m = FilterLib.combined(filterIdx, p.brightness, p.contrast, p.saturation)
         if (ai != null) {
             m.postConcat(FilterLib.contrast(ai.contrast))
             m.postConcat(ColorMatrix().apply { setSaturation(ai.saturation) })
             m.postConcat(FilterLib.brightness(ai.brightness))
-            m.postConcat(ColorMatrix(floatArrayOf(1f, 0f, 0f, 0f, ai.warmth * 12f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, -ai.warmth * 12f, 0f, 0f, 0f, 1f, 0f)))
         }
+        m.postConcat(ColorMatrix(floatArrayOf(1f, 0f, 0f, 0f, warm * 12f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, -warm * 12f, 0f, 0f, 0f, 1f, 0f)))
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         Canvas(out).drawBitmap(bmp, 0f, 0f, Paint().apply { colorFilter = ColorMatrixColorFilter(m) })
         swap(out)
+    }
+    if (p.lens > 0) {
+        val cv = Canvas(bmp)
+        val now = System.currentTimeMillis()
+        faces.orEmpty().forEach { f ->
+            Lenses.draw(cv, p.lens, LensFace(RectF(f.box), f.leftEye, f.rightEye, f.nose, f.mouth, f.roll), now)
+        }
     }
     return bmp
 }

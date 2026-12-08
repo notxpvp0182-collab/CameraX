@@ -152,54 +152,20 @@ fun SettingsPanel(s: AppSettings, caps: Caps, qualities: String, ext: Map<String
         Label("Camera2 level: ${caps.hwLevel}  |  Video: ${qualities.ifEmpty { "-" }}")
         Label("Manual ISO/shutter: ${if (caps.manualSensor) "yes" else "no"}  |  Manual focus: ${if (caps.minFocus > 0f) "yes" else "no"}")
         Label("Hardware extensions: " + ext.entries.joinToString { "${it.key} ${if (it.value) "yes" else "no"}" })
-        Label("Without hardware support, Portrait/HDR/Night use software processing on saved photos.")
     }
 }
 
 @Composable
-fun FiltersPanel(
-    s: AppSettings, hasLut: Boolean, online: OnlineFilterState, onImportLut: () -> Unit,
-    onRefresh: () -> Unit, onDownload: (String) -> Unit
-) {
-    var tab by remember { mutableIntStateOf(0) }
-    PanelFrame("Filters") {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlassPill("Basic", tab == 0) { tab = 0 }
-            GlassPill("Online store", tab == 1) { tab = 1; if (online.filters.isEmpty()) onRefresh() }
+fun FiltersPanel(s: AppSettings, hasLut: Boolean, onImportLut: () -> Unit) {
+    PanelFrame("Color grading") {
+        SliderRow("Brightness", s.brightness, -0.5f..0.5f, "%.2f".format(s.brightness)) { s.brightness = it }
+        SliderRow("Contrast", s.contrast, 0.5f..1.5f, "%.2f".format(s.contrast)) { s.contrast = it }
+        SliderRow("Saturation", s.saturation, 0f..2f, "%.2f".format(s.saturation)) { s.saturation = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlassPill("Import .cube LUT", false) { onImportLut() }
+            GlassPill("Reset", false) { s.filter = 0; s.onlineFilter = ""; s.lensId = 0; s.brightness = 0f; s.contrast = 1f; s.saturation = 1f }
         }
-        if (tab == 0) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(0.dp)) {
-                itemsIndexed(FilterLib.names) { i, n -> GlassPill(n, s.filter == i && s.onlineFilter.isEmpty()) { s.filter = i; s.onlineFilter = "" } }
-            }
-            SliderRow("Brightness", s.brightness, -0.5f..0.5f, "%.2f".format(s.brightness)) { s.brightness = it }
-            SliderRow("Contrast", s.contrast, 0.5f..1.5f, "%.2f".format(s.contrast)) { s.contrast = it }
-            SliderRow("Saturation", s.saturation, 0f..2f, "%.2f".format(s.saturation)) { s.saturation = it }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                GlassPill("Import .cube LUT", false) { onImportLut() }
-                GlassPill("Reset", false) { s.filter = 0; s.onlineFilter = ""; s.brightness = 0f; s.contrast = 1f; s.saturation = 1f }
-            }
-            ToggleRow("Use imported LUT" + if (hasLut) "" else " (none imported)", s.lutOn && hasLut, hasLut) { s.lutOn = it }
-        } else {
-            if (online.loading) Label("Loading filters…")
-            if (online.error.isNotEmpty()) Label(online.error)
-            online.filters.forEach { f ->
-                val have = f.id in online.downloaded
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column {
-                        Text(f.name, color = fg(), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Label(f.category)
-                    }
-                    when {
-                        online.busyId == f.id -> Label("Downloading…")
-                        !have -> GlassPill("Download", false) { onDownload(f.id) }
-                        s.onlineFilter == f.id -> GlassPill("In use", true) { s.onlineFilter = "" }
-                        else -> GlassPill("Use", false) { s.onlineFilter = f.id; s.filter = 0; s.lutOn = false }
-                    }
-                }
-            }
-            GlassPill("Refresh list", false) { onRefresh() }
-        }
-        Label("Filters show live in the preview (approximate) and are applied exactly to photos. Downloaded filters are saved on your phone. Video is recorded without filters.")
+        ToggleRow("Use imported LUT" + if (hasLut) "" else " (none)", s.lutOn && hasLut, hasLut) { s.lutOn = it }
     }
 }
 
@@ -210,7 +176,6 @@ fun AiPanel(
     PanelFrame("AI auto-edit") {
         ToggleRow("Send photos to AI for auto-edit", s.aiEnabled) { s.aiEnabled = it }
         ToggleRow("Local auto-enhance (no internet)", s.aiLocal) { s.aiLocal = it }
-        Label("When AI is on, a small copy of each photo is sent to the selected provider to get edit values. Your API key stays encrypted on this phone.")
         Label("Provider")
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             item { GlassPill("Auto", s.aiProvider == "AUTO") { s.aiProvider = "AUTO" } }
@@ -263,7 +228,6 @@ fun BeautyCard(s: AppSettings, onClose: () -> Unit) {
             }
         }
         SliderRow("Smoothing", s.beautyLevel, 0f..1f, "${(s.beautyLevel * 100).toInt()}%") { s.beautyLevel = it }
-        Label("Live on the preview, saved photos and video.")
     }
 }
 

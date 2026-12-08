@@ -82,6 +82,10 @@ fun GalleryScreen(onClose: () -> Unit) {
     var viewer by remember { mutableStateOf<Int?>(null) }
     var editUri by remember { mutableStateOf<Uri?>(null) }
     var reload by remember { mutableIntStateOf(0) }
+    var lastViewer by remember { mutableIntStateOf(0) }
+    var lastEdit by remember { mutableStateOf<Uri?>(null) }
+    if (viewer != null) lastViewer = viewer!!
+    if (editUri != null) lastEdit = editUri
 
     LaunchedEffect(reload) { items = queryMedia(ctx) }
 
@@ -164,7 +168,12 @@ fun GalleryScreen(onClose: () -> Unit) {
             }
         }
 
-        viewer?.let { start ->
+        androidx.compose.animation.AnimatedVisibility(
+            viewer != null,
+            enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.94f),
+            exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.94f)
+        ) {
+            val start = lastViewer
             if (items.isEmpty()) { viewer = null } else {
                 val pager = rememberPagerState(initialPage = start.coerceIn(0, items.size - 1)) { items.size }
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -204,7 +213,13 @@ fun GalleryScreen(onClose: () -> Unit) {
             }
         }
 
-        editUri?.let { u -> EditScreen(u, { editUri = null }, { editUri = null; reload++ }) }
+        lastEdit?.let { u ->
+            androidx.compose.animation.AnimatedVisibility(
+                editUri != null,
+                enter = androidx.compose.animation.slideInVertically { it / 3 } + androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.slideOutVertically { it / 3 } + androidx.compose.animation.fadeOut()
+            ) { EditScreen(u, { editUri = null }, { editUri = null; reload++ }) }
+        }
     }
 }
 

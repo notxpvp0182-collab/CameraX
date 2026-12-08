@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.cos
 import kotlin.math.sin
 
-enum class Ic { FLASH, FLASH_AUTO, FLASH_OFF, TIMER, FILTER, BEAUTY, SETTINGS, FLIP, GALLERY, PRO, AI, CLOSE, BACK, TRASH, CHEV_UP, CHEV_DOWN, CHECK, DOWNLOAD, PASTE, LINK }
+enum class Ic { FLASH, FLASH_AUTO, FLASH_OFF, TIMER, FILTER, BEAUTY, SETTINGS, FLIP, GALLERY, PRO, AI, CLOSE, BACK, TRASH, CHEV_UP, CHEV_DOWN, CHECK, DOWNLOAD, PASTE, LINK, BLUR, ROTATE }
 
 @Composable
 fun AppIcon(ic: Ic, tint: Color, size: Dp = 22.dp) {
@@ -80,6 +80,14 @@ fun AppIcon(ic: Ic, tint: Color, size: Dp = 22.dp) {
                 }
             }
             Ic.AI -> { drawPath(star(10f, 13f, 9f), tint); drawPath(star(19f, 5f, 3.6f), tint) }
+            Ic.BLUR -> {
+                drawCircle(tint, 4.2f * u, o(12f, 12f), style = st)
+                drawCircle(tint, 9f * u, o(12f, 12f), style = Stroke(1.6f * u, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(2.5f * u, 2.5f * u))))
+            }
+            Ic.ROTATE -> {
+                drawArc(tint, 40f, 270f, false, o(5f, 5f), Size(14f * u, 14f * u), style = st)
+                drawPath(poly(false, 16f to 3f, 19.5f to 6.5f, 15.5f to 8f), tint, style = st)
+            }
             Ic.CLOSE -> { drawLine(tint, o(6f, 6f), o(18f, 18f), 2.2f * u, StrokeCap.Round); drawLine(tint, o(18f, 6f), o(6f, 18f), 2.2f * u, StrokeCap.Round) }
             Ic.BACK -> drawPath(poly(false, 15f to 5f, 8f to 12f, 15f to 19f), tint, style = Stroke(2.4f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
             Ic.TRASH -> {

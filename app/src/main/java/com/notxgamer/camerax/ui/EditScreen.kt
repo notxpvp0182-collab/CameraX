@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,6 +47,7 @@ import com.notxgamer.camerax.AiClient
 import com.notxgamer.camerax.AiKeys
 import com.notxgamer.camerax.AppSettings
 import com.notxgamer.camerax.FilterLib
+import com.notxgamer.camerax.Lenses
 import com.notxgamer.camerax.PostParams
 import com.notxgamer.camerax.applyMatrixBitmap
 import com.notxgamer.camerax.decodeOriented
@@ -57,7 +59,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Full photo editor: iOS-style filters, adjustments, beauty, portrait blur and AI enhance. Saves a new copy. */
+/** Photo editor: iOS-style filters, AR lenses, adjustments, beauty, portrait blur, rotate/flip and AI enhance. */
 @Composable
 fun EditScreen(uri: Uri, onClose: () -> Unit, onSaved: () -> Unit) {
     val ctx = LocalContext.current
@@ -67,12 +69,20 @@ fun EditScreen(uri: Uri, onClose: () -> Unit, onSaved: () -> Unit) {
     var small by remember { mutableStateOf<Bitmap?>(null) }
     var preview by remember { mutableStateOf<ImageBitmap?>(null) }
     var filter by remember { mutableIntStateOf(0) }
+    var lens by remember { mutableIntStateOf(0) }
     var bright by remember { mutableFloatStateOf(0f) }
     var contrast by remember { mutableFloatStateOf(1f) }
     var sat by remember { mutableFloatStateOf(1f) }
+    var warmth by remember { mutableFloatStateOf(0f) }
+    var shadows by remember { mutableFloatStateOf(0f) }
+    var highlights by remember { mutableFloatStateOf(0f) }
+    var sharpen by remember { mutableFloatStateOf(0f) }
     var beauty by remember { mutableStateOf(false) }
     var level by remember { mutableFloatStateOf(0.7f) }
     var portrait by remember { mutableStateOf(false) }
+    var blur by remember { mutableFloatStateOf(0.7f) }
+    var rotate by remember { mutableIntStateOf(0) }
+    var flip by remember { mutableStateOf(false) }
     var auto by remember { mutableStateOf(false) }
     var ai by remember { mutableStateOf<AiAdjust?>(null) }
     var tab by remember { mutableIntStateOf(0) }
@@ -82,12 +92,13 @@ fun EditScreen(uri: Uri, onClose: () -> Unit, onSaved: () -> Unit) {
     fun params(maxSide: Int) = PostParams(
         filter = filter, brightness = bright, contrast = contrast, saturation = sat, lut = null,
         beauty = beauty, beautyLevel = level, rollDeg = null, night = false, maxSide = maxSide,
-        portraitBlur = if (portrait) settings.portraitBlur else null, autoEnhance = auto, ai = ai,
-        aiStrength = settings.aiStrength, jpegQuality = 95
+        portraitBlur = if (portrait) blur else null, autoEnhance = auto, ai = ai, aiStrength = settings.aiStrength,
+        jpegQuality = 95, lens = lens, warmth = warmth, shadows = shadows, highlights = highlights, sharpen = sharpen,
+        rotate = rotate, flipH = flip
     )
 
     LaunchedEffect(uri) { small = withContext(Dispatchers.IO) { decodeOriented({ ctx.contentResolver.openInputStream(uri) }, 1080) } }
-    LaunchedEffect(small, filter, bright, contrast, sat, beauty, level, portrait, auto, ai) {
+    LaunchedEffect(small, filter, lens, bright, contrast, sat, warmth, shadows, highlights, sharpen, beauty, level, portrait, blur, rotate, flip, auto, ai) {
         val s = small ?: return@LaunchedEffect
         delay(220)
         working = true
@@ -124,7 +135,7 @@ fun EditScreen(uri: Uri, onClose: () -> Unit, onSaved: () -> Unit) {
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        preview?.let { Image(it, null, Modifier.fillMaxSize().padding(top = 70.dp, bottom = 230.dp), contentScale = ContentScale.Fit) }
+        preview?.let { Image(it, null, Modifier.fillMaxSize().padding(top = 70.dp, bottom = 250.dp), contentScale = ContentScale.Fit) }
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             GlassIconButton(Ic.BACK) { onClose() }
             Text(if (working) "Updating…" else "Edit", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -135,10 +146,9 @@ fun EditScreen(uri: Uri, onClose: () -> Unit, onSaved: () -> Unit) {
                 .glass(RoundedCornerShape(28.dp), strong = true).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Filters", "Adjust", "Beauty", "AI").forEachIndexed { i, n -> GlassPill(n, tab == i) { tab = i } }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(listOf("Filters", "Lenses", "Adjust", "Beauty", "Portrait", "Rotate", "AI")) { i, n -> GlassPill(n, tab == i) { tab = i } }
             }
-            Box(Modifier.fillMaxWidth().size(width = 0.dp, height = 0.dp)) {}
             when (tab) {
                 0 -> LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     itemsIndexed(FilterLib.names) { i, n ->
@@ -150,20 +160,43 @@ fun EditScreen(uri: Uri, onClose: () -> Unit, onSaved: () -> Unit) {
                         }
                     }
                 }
-                1 -> Column {
+                1 -> LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    item {
+                        Box(Modifier.size(56.dp).glass(CircleShape, lens == 0).bounceClick { lens = 0 }, contentAlignment = Alignment.Center) { Text("None", color = Color.White, fontSize = 11.sp) }
+                    }
+                    itemsIndexed(Lenses.names) { i, n ->
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.bounceClick { lens = i + 1 }) {
+                            Box(Modifier.size(56.dp).glass(CircleShape, lens == i + 1), contentAlignment = Alignment.Center) { Text(Lenses.emoji[i], fontSize = 24.sp) }
+                            Text(n, color = if (lens == i + 1) IosYellow else Color.White, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
+                }
+                2 -> Column {
                     SliderRow("Brightness", bright, -0.5f..0.5f, "%.2f".format(bright)) { bright = it }
                     SliderRow("Contrast", contrast, 0.5f..1.5f, "%.2f".format(contrast)) { contrast = it }
                     SliderRow("Saturation", sat, 0f..2f, "%.2f".format(sat)) { sat = it }
+                    SliderRow("Warmth", warmth, -1f..1f, "%.2f".format(warmth)) { warmth = it }
+                    SliderRow("Shadows", shadows, 0f..1f, "%.2f".format(shadows)) { shadows = it }
+                    SliderRow("Highlights", highlights, 0f..1f, "%.2f".format(highlights)) { highlights = it }
+                    SliderRow("Sharpen", sharpen, 0f..0.8f, "%.2f".format(sharpen)) { sharpen = it }
                 }
-                2 -> Column {
-                    ToggleRow("Beauty (skin smoothing)", beauty) { beauty = it }
+                3 -> Column {
+                    ToggleRow("Beauty", beauty) { beauty = it }
                     SliderRow("Intensity", level, 0f..1f, "${(level * 100).toInt()}%") { level = it }
-                    ToggleRow("Portrait background blur", portrait) { portrait = it }
+                }
+                4 -> Column {
+                    ToggleRow("Background blur", portrait) { portrait = it }
+                    SliderRow("Blur strength", blur, 0.1f..1f, "${(blur * 100).toInt()}%") { blur = it }
+                }
+                5 -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    GlassIconButton(Ic.ROTATE, 52.dp) { rotate = (rotate + 3) % 4 }
+                    GlassIconButton(Ic.FLIP, 52.dp, flip) { flip = !flip }
+                    GlassPill("Reset", false) { rotate = 0; flip = false }
                 }
                 else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ToggleRow("Auto enhance (on-device)", auto) { auto = it }
+                    ToggleRow("Auto enhance", auto) { auto = it }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        GlassPill("AI enhance", ai != null) {
+                        GlassPill(if (ai != null) "AI applied" else "AI enhance", ai != null) {
                             val p = keys.connected().firstOrNull()
                             if (p == null) Toast.makeText(ctx, "Connect an AI provider in Settings > AI", Toast.LENGTH_LONG).show()
                             else scope.launch {
@@ -173,9 +206,11 @@ fun EditScreen(uri: Uri, onClose: () -> Unit, onSaved: () -> Unit) {
                                 if (r != null) { ai = r; auto = true } else Toast.makeText(ctx, "AI unavailable", Toast.LENGTH_SHORT).show()
                             }
                         }
-                        GlassPill("Reset", false) { filter = 0; bright = 0f; contrast = 1f; sat = 1f; beauty = false; portrait = false; auto = false; ai = null }
+                        GlassPill("Reset all", false) {
+                            filter = 0; lens = 0; bright = 0f; contrast = 1f; sat = 1f; warmth = 0f; shadows = 0f; highlights = 0f; sharpen = 0f
+                            beauty = false; portrait = false; rotate = 0; flip = false; auto = false; ai = null
+                        }
                     }
-                    Label("AI sends a small copy of this photo to your connected provider.")
                 }
             }
         }
